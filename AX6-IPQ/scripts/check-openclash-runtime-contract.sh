@@ -28,6 +28,7 @@ require_fixed "fw4 DNS hijack family check" 'fw4_has_dns_hijack_rule()'
 require_fixed "AX6 ZeroTier self-proxy bypass hook" '/usr/bin/ax6-openclash-zerotier-bypass'
 require_fixed "AX6 ROM core copy-up guard" '# AX6: avoid copying the immutable ROM core into overlayfs for metadata-only changes.'
 require_fixed "resolved core ownership probe" 'ls -ln "$meta_core_path"'
+require_fixed "AX6 IPv6 TUN reload policy reassert" 'ax6_reload_reassert_ipv6_tun_policy'
 
 # shellcheck disable=SC2016 # Match upstream's literal shell expression.
 local_upstream_count="$(grep -Fc 'uci -q add_list dhcp.@dnsmasq[0].server=127.0.0.1#"$dns_port"' "$init_script")"

@@ -159,6 +159,7 @@ jobs:
           sh tests/test-router-backup.sh
           sh tests/test-router-restore-preflight.sh
           sh tests/test-openclash-runtime-contract.sh
+          sh tests/test-openclash-v6-tun-reload-fix.sh
           sh tests/test-openclash-rom-core-guard.sh
           sh tests/test-openclash-keep-policy.sh
           sh tests/test-device-manifest.sh

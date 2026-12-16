@@ -624,6 +624,8 @@ jobs:
           python3 tests/test-openclash-dns-scope.py "$openclash_init"
           python3 .github/scripts/inject-openclash-proxy-scope.py check "$openclash_init"
           python3 tests/test-openclash-proxy-scope.py "$openclash_init"
+          sh tests/test-openclash-v6-tun-reload-fix.sh
+          python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$openclash_init"
 
       - name: Verify AX6 LAN ZeroTier bypass and cron/DNS runtime contracts
         run: |
@@ -1408,6 +1410,8 @@ jobs:
           python3 tests/test-openclash-dns-scope.py image-verify/openclash-init
           python3 .github/scripts/inject-openclash-proxy-scope.py check image-verify/openclash-init
           python3 tests/test-openclash-proxy-scope.py image-verify/openclash-init
+          python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check image-verify/openclash-init
+          sh -n image-verify/openclash-init
           unsquashfs -cat "$rootfs" usr/libexec/ax6-openclash-lan-scope \
             > image-verify/proxy-lan-scope
           cmp AX6-IPQ/files/usr/libexec/ax6-openclash-lan-scope image-verify/proxy-lan-scope

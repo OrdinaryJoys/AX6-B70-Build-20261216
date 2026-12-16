@@ -14,6 +14,10 @@
 
 ### 变更
 
+- B74: OpenClash R-11 v2 的 firewall/manual reload 在同步 set_firewall 后
+  幂等恢复 IPv6 TUN policy（default dev utun@table354、fwmark 0x162 rule、
+  条件 fake-ip6 rule）；修复 watchdog reload 后 IPv6 代理路径丢失。
+  新增 `inject-openclash-v6-tun-reload-fix.py`、单测与构建期/rootfs 校验。
 - OpenClash 保留官方路由本机代理默认值,新增 ZeroTier 动态传输端口旁路；
   OpenClash/firewall4 重载及 ZeroTier 端口变化后自动重建 IPv4/IPv6 output 规则，
   不修改订阅、覆写或 custom 文件。

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Inject the AX6 IPv6 TUN reload policy reassert into OpenClash's init.
+
+The R-11 v2 reload path calls revert_firewall (which deletes the IPv6 TUN
+route/fwmark rules) and then ax6_proxy_apply_firewall (set_firewall), which
+does not re-add IPv6 TUN policy rules. This helper restores them after the
+synchronous set_firewall in both reload branches.
+
+Usage:
+  inject-openclash-v6-tun-reload-fix.py apply <openclash-init>
+  inject-openclash-v6-tun-reload-fix.py check <openclash-init>
+"""
+import os
+import re
+import sys
+import tempfile
+
+BEGIN = "# AX6 IPv6 TUN policy reassert v1 begin"
+END = "# AX6 IPv6 TUN policy reassert v1 end"
+HELPER = '''# AX6 IPv6 TUN policy reassert v1 begin
+# AX6 R-11 v2 reload_service calls revert_firewall (which deletes the IPv6
+# TUN route/fwmark rules) and then set_firewall (which only re-adds nft rules).
+# Reassert the minimal IPv6 policy state after every firewall/manual reload.
+ax6_reload_reassert_ipv6_tun_policy()
+{
+   [ "${ipv6_enable:-0}" = "1" ] || return 0
+   case "${ipv6_mode:-0}" in 2|3) ;; *) return 0 ;; esac
+   pidof clash >/dev/null 2>&1 || return 0
+   ip -6 route replace default dev utun table "$PROXY_ROUTE_TABLE" || {
+      LOG_ERROR "AX6 IPv6 TUN policy: route restore failed"
+      return 1
+   }
+   while ip -6 rule del fwmark "$PROXY_FWMARK" table "$PROXY_ROUTE_TABLE" 2>/dev/null; do :; done
+   ip -6 rule add fwmark "$PROXY_FWMARK" table "$PROXY_ROUTE_TABLE" pref 1888 || {
+      LOG_ERROR "AX6 IPv6 TUN policy: fwmark rule restore failed"
+      return 1
+   }
+   if [ "$fake_ip_range6_enable" = "1" ] && { [ "$router_self_proxy" = "1" ] || { [ "$enable_redirect_dns" != "2" ] && [ "$en_mode" = "fake-ip" ]; }; }; then
+      while ip -6 rule del iif lo to "$fakeip_range6" lookup "$PROXY_ROUTE_TABLE" pref 1887 2>/dev/null; do :; done
+      ip -6 rule add iif lo to "$fakeip_range6" lookup "$PROXY_ROUTE_TABLE" pref 1887 || {
+         LOG_ERROR "AX6 IPv6 TUN policy: fake-ip6 rule restore failed"
+         return 1
+      }
+   fi
+   return 0
+}
+# AX6 IPv6 TUN policy reassert v1 end
+
+'''
+ANCHOR = "reload_service()\n{\n   get_config\n"
+APPLY_LINE = "      ax6_proxy_apply_firewall || return $?\n"
+CALL_LINE = "      ax6_reload_reassert_ipv6_tun_policy || return $?\n"
+
+
+def die(msg):
+    sys.stderr.write(msg + "\n")
+    raise SystemExit(2)
+
+
+def reload_span(text):
+    if text.count(ANCHOR) != 1:
+        die("inject-openclash-v6: reload_service anchor absent/changed")
+    m = re.search(r"^reload_service\(\)\n\{\n", text, re.M)
+    if not m:
+        die("inject-openclash-v6: reload_service header absent")
+    n = re.search(r"^[A-Za-z_][A-Za-z0-9_]*\(\)\n\{\n", text[m.end():], re.M)
+    if not n:
+        die("inject-openclash-v6: reload_service end anchor absent")
+    return m.start(), m.end(), m.end() + n.start()
+
+
+def check(text):
+    if text.count(BEGIN) != 1 or text.count(END) != 1:
+        die("inject-openclash-v6: helper begin/end marker missing/duplicated")
+    if text.count("ax6_reload_reassert_ipv6_tun_policy()\n{") != 1:
+        die("inject-openclash-v6: helper function missing/duplicated")
+    try:
+        start, body_start, end = reload_span(text)
+    except SystemExit:
+        raise
+    body = text[body_start:end]
+    if body.count(APPLY_LINE) != 2:
+        die("inject-openclash-v6: reload_service apply call count drifted")
+    if body.count(CALL_LINE) != 2:
+        die("inject-openclash-v6: helper call count in reload_service is not 2")
+    if body.count(APPLY_LINE + CALL_LINE) != 2:
+        die("inject-openclash-v6: helper call must immediately follow each reload apply")
+    if text.count(APPLY_LINE) < 2:
+        die("inject-openclash-v6: apply anchor count unexpectedly low")
+    if text.find(BEGIN) >= start:
+        die("inject-openclash-v6: helper is not before reload_service")
+    return 0
+
+
+def apply(text):
+    if BEGIN in text:
+        check(text)
+        return text
+    start, body_start, end = reload_span(text)
+    body = text[body_start:end]
+    if body.count(APPLY_LINE) != 2:
+        die("inject-openclash-v6: reload_service apply anchor count is not 2")
+    new_body = body.replace(APPLY_LINE, APPLY_LINE + CALL_LINE)
+    new_text = text[:start] + HELPER + text[start:body_start] + new_body + text[end:]
+    check(new_text)
+    return new_text
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] not in ("apply", "check"):
+        sys.stderr.write("usage: %s <apply|check> <openclash-init>\n" % sys.argv[0])
+        return 64
+    mode, target = sys.argv[1], sys.argv[2]
+    try:
+        with open(target, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError as exc:
+        sys.stderr.write("cannot read %s: %s\n" % (target, exc))
+        return 2
+    if mode == "check":
+        try:
+            check(text)
+        except SystemExit:
+            return 2
+        print("inject-openclash-v6: check PASS")
+        return 0
+    try:
+        new_text = apply(text)
+    except SystemExit:
+        return 2
+    if new_text == text:
+        print("inject-openclash-v6: already applied")
+        return 0
+    directory = os.path.dirname(os.path.abspath(target))
+    fd, tmp = tempfile.mkstemp(prefix=".openclash-v6fix.", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(new_text)
+        os.chmod(tmp, os.stat(target).st_mode & 0o7777)
+        os.replace(tmp, target)
+        tmp = None
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    print("inject-openclash-v6: applied")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
