@@ -1,0 +1,408 @@
+#!/bin/sh
+# NSS-兼容 VLAN 配置助手
+# 用法: vlan-add <vlan-id> <name> <ipaddr/cidr> [port1 port2 ...]
+#
+# 示例(添加 IoT VLAN 40,网关 192.168.40.1/24,在 lan1 lan2 上 tag):
+#   vlan-add 40 iot 192.168.40.1/24 lan1 lan2
+#
+# 添加访客 VLAN 30,在所有 LAN 口:
+#   vlan-add 30 guest 192.168.30.1/24 lan1 lan2 lan3 lan4
+#
+# 这个脚本会:
+#   1. 创建 br-{name} bridge,添加 lan{N}.{vid} tagged 子接口
+#   2. 创建 interface {name},static ip
+#   3. 创建 firewall zone + DHCP
+#   4. 提示用户按需添加 WiFi SSID
+#
+# 这是 qosmio NSS 推荐的 8021q 子接口方式,不是 bridge_vlan_filtering
+
+set -u
+
+usage() {
+    cat <<EOF
+Usage: $0 <vlan-id> <name> <ip/cidr> [port1 port2 ...]
+
+NSS-compatible VLAN setup using 802.1q sub-interfaces.
+
+Arguments:
+  vlan-id   2-4094 (1 reserved for primary lan)
+  name      lowercase, [a-z][a-z0-9_]*  e.g. 'guest', 'iot', 'office'
+  ip/cidr   gateway address, e.g. 192.168.40.1/24
+  port      lan1 / lan2 / lan3 / lan4 (default: all 4)
+
+Example:
+  $0 40 iot 192.168.40.1/24 lan1 lan2
+
+Creates network, firewall and DHCP config. WiFi SSID remains manual because
+SSID/password/encryption are site-specific.
+EOF
+    exit 1
+}
+
+if [ "$#" -lt 3 ]; then
+    usage
+fi
+
+VID="$1"
+NAME="$2"
+IPADDR="$3"
+shift 3
+PORTS="${*:-lan1 lan2 lan3 lan4}"
+CONFIG_DIR="${VLAN_ADD_CONFIG_DIR:-/etc/config}"
+BACKUP_DIR=
+SUCCESS=0
+
+cleanup() {
+    rc=$?
+    trap - EXIT HUP INT TERM
+    if [ -n "$BACKUP_DIR" ]; then
+        if [ "$SUCCESS" -ne 1 ]; then
+            for package in network firewall dhcp; do
+                cp "$BACKUP_DIR/$package" "$CONFIG_DIR/$package" 2>/dev/null || true
+                uci -q revert "$package" 2>/dev/null || true
+            done
+            echo "error: configuration failed; network, firewall and DHCP files were restored" >&2
+        fi
+        rm -rf "$BACKUP_DIR"
+    fi
+    exit "$rc"
+}
+
+abort_signal() {
+    exit 130
+}
+
+trap cleanup EXIT
+trap abort_signal HUP INT TERM
+
+# ---- 输入校验 -----------------------------------------------------------
+
+# vlan-id: 必须是数字
+case "$VID" in
+    ''|*[!0-9]*)
+        echo "error: vlan-id must be numeric" >&2
+        exit 2
+        ;;
+esac
+
+# vlan-id: 范围 2..4094
+if [ "$VID" -lt 2 ] || [ "$VID" -gt 4094 ]; then
+    echo "error: vlan-id must be 2-4094 (1 is primary lan)" >&2
+    exit 2
+fi
+
+# name: 仅允许 [a-z][a-z0-9_]* (UCI section 名规则)
+if ! echo "$NAME" | grep -Eq '^[a-z][a-z0-9_]*$'; then
+    echo "error: name must match [a-z][a-z0-9_]* (UCI section names allow only alphanumeric and underscore)" >&2
+    exit 2
+fi
+if [ "${#NAME}" -gt 12 ]; then
+    echo "error: name must be at most 12 characters (Linux bridge names are limited to 15)" >&2
+    exit 2
+fi
+
+# ip/cidr: 形如 192.168.x.y/N
+if ! echo "$IPADDR" | grep -Eq '^[0-9.]+/[0-9]+$'; then
+    echo "error: ip must be CIDR e.g. 192.168.40.1/24" >&2
+    exit 2
+fi
+IP="${IPADDR%/*}"
+MASK_BITS="${IPADDR#*/}"
+NETWORK_VALUES=$(awk -v ip="$IP" -v bits="$MASK_BITS" 'BEGIN {
+    n = split(ip, octets, ".")
+    if (n != 4) exit 1
+    for (i = 1; i <= 4; i++) {
+        if (octets[i] !~ /^[0-9]+$/ || octets[i] < 0 || octets[i] > 255) exit 1
+    }
+    if (bits !~ /^[0-9]+$/ || bits < 1 || bits > 30) exit 1
+
+    ipnum = octets[1] * 16777216 + octets[2] * 65536 + octets[3] * 256 + octets[4]
+    size = 2 ^ (32 - bits)
+    host = ipnum % size
+    if (host != 1) exit 2
+
+    mask = 4294967295 - size + 1
+    for (i = 3; i >= 0; i--) {
+        netmask = netmask sprintf("%d%s", int(mask / 2 ^ (8 * i)) % 256, (i ? "." : ""))
+    }
+
+    usable = size - 2
+    if (usable >= 249) {
+        start = 100
+        limit = 150
+    } else {
+        start = 2
+        limit = usable - 1
+    }
+    net_start = ipnum - host
+    net_end = net_start + size - 1
+    printf "%s %d %d %.0f %.0f", netmask, start, limit, net_start, net_end
+}' 2>/dev/null)
+network_rc=$?
+if [ "$network_rc" -eq 2 ]; then
+    echo "error: gateway must be the first usable address in its subnet (for example 192.168.40.1/24)" >&2
+    exit 2
+elif [ "$network_rc" -ne 0 ]; then
+    echo "error: ip must be a valid IPv4 CIDR e.g. 192.168.40.1/24" >&2
+    echo "       supported prefix length is /1 through /30" >&2
+    exit 2
+fi
+set -- $NETWORK_VALUES
+NETMASK="$1"
+DHCP_START="$2"
+DHCP_LIMIT="$3"
+NEW_NET_START="$4"
+NEW_NET_END="$5"
+
+ipv4_range() {
+    awk -v ip="$1" -v netmask="$2" 'BEGIN {
+        n = split(ip, octets, ".")
+        m = split(netmask, masks, ".")
+        if (n != 4 || m != 4) exit 1
+        ipnum = 0
+        masknum = 0
+        for (i = 1; i <= 4; i++) {
+            if (octets[i] !~ /^[0-9]+$/ || octets[i] < 0 || octets[i] > 255) exit 1
+            if (masks[i] !~ /^[0-9]+$/ || masks[i] < 0 || masks[i] > 255) exit 1
+            ipnum = ipnum * 256 + octets[i]
+            masknum = masknum * 256 + masks[i]
+        }
+        size = 4294967296 - masknum
+        if (size < 2 || size > 2147483648) exit 1
+        start = int(ipnum / size) * size
+        end = start + size - 1
+        printf "%.0f %.0f", start, end
+    }'
+}
+
+ranges_overlap() {
+    [ "$1" -le "$4" ] && [ "$3" -le "$2" ]
+}
+
+# Do not mix this transaction with administrator changes already staged in UCI.
+for package in network firewall dhcp; do
+    [ -f "$CONFIG_DIR/$package" ] || {
+        echo "error: missing UCI config file '$CONFIG_DIR/$package'" >&2
+        exit 7
+    }
+    if uci -q changes "$package" 2>/dev/null | grep -q .; then
+        echo "error: uncommitted UCI changes exist in '$package'; commit or revert them first" >&2
+        exit 7
+    fi
+done
+
+# ---- 拓扑提示 -----------------------------------------------------------
+VLAN_FILTERING_BAD=0
+for d in $(uci -q show network 2>/dev/null | awk -F'[.=]' '/=device$/{print $2}'); do
+    if [ "$(uci -q get "network.${d}.vlan_filtering")" = "1" ]; then
+        echo "error: network.$d.vlan_filtering=1 conflicts with qosmio NSS WiFi offload guidance." >&2
+        echo "       Disable DSA bridge VLAN filtering before creating 802.1q subinterfaces." >&2
+        VLAN_FILTERING_BAD=1
+    fi
+done
+if uci -q show network 2>/dev/null | grep -q '=bridge-vlan'; then
+    echo "error: /etc/config/network contains bridge-vlan sections." >&2
+    echo "       Migrate DSA bridge VLAN filtering to 802.1q subinterfaces first." >&2
+    VLAN_FILTERING_BAD=1
+fi
+[ "$VLAN_FILTERING_BAD" -eq 0 ] || exit 6
+
+# ---- 既有网络冲突检查 ---------------------------------------------------
+for iface in $(uci -q show network 2>/dev/null | awk -F'[.=]' '/=interface$/{print $2}'); do
+    [ "$iface" != "$NAME" ] || continue
+    proto=$(uci -q get "network.${iface}.proto" 2>/dev/null || true)
+    [ "$proto" = "static" ] || continue
+    existing_ip=$(uci -q get "network.${iface}.ipaddr" 2>/dev/null || true)
+    existing_mask=$(uci -q get "network.${iface}.netmask" 2>/dev/null || true)
+    [ -n "$existing_ip" ] && [ -n "$existing_mask" ] || continue
+    existing_range=$(ipv4_range "$existing_ip" "$existing_mask" 2>/dev/null || true)
+    [ -n "$existing_range" ] || continue
+    set -- $existing_range
+    if ranges_overlap "$NEW_NET_START" "$NEW_NET_END" "$1" "$2"; then
+        echo "error: requested subnet $IPADDR overlaps existing network.$iface ${existing_ip}/${existing_mask}" >&2
+        exit 4
+    fi
+done
+
+# ---- 名字未占用检查 -----------------------------------------------------
+if uci -q get "network.$NAME" >/dev/null 2>&1; then
+    echo "error: interface 'network.$NAME' already exists" >&2
+    exit 4
+fi
+if uci -q get "network.br_$NAME" >/dev/null 2>&1; then
+    echo "error: device 'network.br_$NAME' already exists" >&2
+    exit 4
+fi
+if uci -q get "firewall.$NAME" >/dev/null 2>&1; then
+    echo "error: firewall zone 'firewall.$NAME' already exists" >&2
+    exit 4
+fi
+for z in $(uci -q show firewall 2>/dev/null | awk -F'[.=]' '/=zone$/{print $2}'); do
+    if [ "$(uci -q get "firewall.${z}.name")" = "$NAME" ]; then
+        echo "error: firewall zone named '$NAME' already exists in section firewall.$z" >&2
+        exit 4
+    fi
+done
+if uci -q get "firewall.${NAME}_wan" >/dev/null 2>&1; then
+    echo "error: firewall forwarding 'firewall.${NAME}_wan' already exists" >&2
+    exit 4
+fi
+for section in "${NAME}_dns" "${NAME}_dhcp"; do
+    if uci -q get "firewall.$section" >/dev/null 2>&1; then
+        echo "error: firewall rule 'firewall.$section' already exists" >&2
+        exit 4
+    fi
+done
+if uci -q get "dhcp.$NAME" >/dev/null 2>&1; then
+    echo "error: DHCP section 'dhcp.$NAME' already exists" >&2
+    exit 4
+fi
+
+# ---- 构造 ports 列表 ----------------------------------------------------
+PORT_LIST=""
+SEEN_PORTS=""
+NETWORK_SHOW=$(uci -q show network 2>/dev/null || true)
+# shellcheck disable=SC2086 # PORTS 故意不引号:用空格切分多个端口名
+for p in $PORTS; do
+    case "$p" in
+        lan1|lan2|lan3|lan4)
+            case " $SEEN_PORTS " in
+                *" $p "*)
+                    echo "error: duplicate port '$p'" >&2
+                    exit 5
+                    ;;
+            esac
+            ip link show "$p" >/dev/null 2>&1 || {
+                echo "error: physical port '$p' does not exist" >&2
+                exit 5
+            }
+            if ip link show "$p.$VID" >/dev/null 2>&1; then
+                echo "error: VLAN device '$p.$VID' already exists" >&2
+                exit 5
+            fi
+            if printf '%s\n' "$NETWORK_SHOW" | awk -F= -v dev="$p.$VID" '
+                {
+                    value = $2
+                    gsub(/\047/, "", value)
+                    n = split(value, parts, /[[:space:]]+/)
+                    for (i = 1; i <= n; i++) {
+                        if (parts[i] == dev) found = 1
+                    }
+                }
+                END { exit found ? 0 : 1 }
+            '; then
+                echo "error: VLAN device '$p.$VID' is already referenced in /etc/config/network" >&2
+                exit 5
+            fi
+            SEEN_PORTS="$SEEN_PORTS $p"
+            PORT_LIST="$PORT_LIST $p.$VID"
+            ;;
+        *)
+            echo "error: invalid port '$p' (use lan1/lan2/lan3/lan4)" >&2
+            exit 5
+            ;;
+    esac
+done
+
+echo "Adding VLAN $VID '$NAME' on:$PORT_LIST"
+echo "  br-$NAME → $IPADDR"
+
+# Back up all three UCI files before staging a single transaction.
+BACKUP_DIR=$(mktemp -d /tmp/vlan-add.XXXXXX) || {
+    echo "error: cannot create transaction backup" >&2
+    exit 8
+}
+for package in network firewall dhcp; do
+    cp "$CONFIG_DIR/$package" "$BACKUP_DIR/$package" || exit 8
+done
+
+# ---- (1) bridge device --------------------------------------------------
+uci -q batch <<EOF || exit 8
+set network.br_$NAME=device
+set network.br_$NAME.type=bridge
+set network.br_$NAME.name=br-$NAME
+set network.br_$NAME.bridge_empty=1
+EOF
+# shellcheck disable=SC2086 # PORT_LIST 故意不引号:用空格切分多个端口名
+for p in $PORT_LIST; do
+    uci -q add_list "network.br_$NAME.ports=$p" || exit 8
+done
+
+# ---- (2) interface ------------------------------------------------------
+uci -q batch <<EOF || exit 8
+set network.$NAME=interface
+set network.$NAME.proto=static
+set network.$NAME.device=br-$NAME
+set network.$NAME.ipaddr=$IP
+set network.$NAME.netmask=$NETMASK
+EOF
+
+# ---- (3) firewall zone + WAN forwarding --------------------------------
+# The new network may reach WAN, DHCP and DNS, but cannot administer the router.
+uci -q batch <<EOF || exit 8
+set firewall.$NAME=zone
+set firewall.$NAME.name=$NAME
+set firewall.$NAME.input=REJECT
+set firewall.$NAME.output=ACCEPT
+set firewall.$NAME.forward=REJECT
+add_list firewall.$NAME.network=$NAME
+set firewall.${NAME}_wan=forwarding
+set firewall.${NAME}_wan.src=$NAME
+set firewall.${NAME}_wan.dest=wan
+set firewall.${NAME}_dns=rule
+set firewall.${NAME}_dns.name=${NAME}-Allow-DNS
+set firewall.${NAME}_dns.src=$NAME
+set firewall.${NAME}_dns.dest_port=53
+set firewall.${NAME}_dns.proto='tcp udp'
+set firewall.${NAME}_dns.target=ACCEPT
+set firewall.${NAME}_dhcp=rule
+set firewall.${NAME}_dhcp.name=${NAME}-Allow-DHCP
+set firewall.${NAME}_dhcp.src=$NAME
+set firewall.${NAME}_dhcp.dest_port=67
+set firewall.${NAME}_dhcp.proto=udp
+set firewall.${NAME}_dhcp.family=ipv4
+set firewall.${NAME}_dhcp.target=ACCEPT
+EOF
+
+# ---- (4) DHCP -----------------------------------------------------------
+uci -q batch <<EOF || exit 8
+set dhcp.$NAME=dhcp
+set dhcp.$NAME.interface=$NAME
+set dhcp.$NAME.start=$DHCP_START
+set dhcp.$NAME.limit=$DHCP_LIMIT
+set dhcp.$NAME.leasetime=12h
+EOF
+
+# Commit only after all packages have been staged successfully. The EXIT trap
+# restores every file if any commit fails.
+uci -q commit network || exit 8
+uci -q commit firewall || exit 8
+uci -q commit dhcp || exit 8
+SUCCESS=1
+
+cat <<EOF
+
+VLAN $VID '$NAME' added.
+
+Created:
+  - network.br_$NAME bridge with:$PORT_LIST
+  - network.$NAME static gateway $IPADDR
+  - firewall.$NAME zone with input REJECT and forwarding to wan
+  - explicit DHCP and DNS allow rules
+  - dhcp.$NAME pool offset $DHCP_START, limit $DHCP_LIMIT
+
+Optional WiFi SSID:
+  Add a wifi-iface with option network '$NAME' and your own SSID/key.
+
+Apply:
+  /etc/init.d/network reload
+  /etc/init.d/firewall restart
+  /etc/init.d/dnsmasq restart
+
+Verify:
+  ax6-config-audit -v
+  nss-check -v
+  After some traffic:
+       cat /sys/kernel/debug/qca-nss-drv/vlan/info  2>/dev/null
+
+EOF
