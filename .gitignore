@@ -1,0 +1,6 @@
+.DS_Store
+router-snapshot-*/
+ax6-backup-*/
+router-backups/
+AX6_NSS_STOCK_*/
+.ax6-nss-frequency-ab.state

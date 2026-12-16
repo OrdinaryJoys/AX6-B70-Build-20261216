@@ -1,0 +1,7 @@
+#!/bin/sh
+# AX6: suppress normal crond scheduling noise; 9 is the only level that stops
+# BusyBox/OpenWrt crond from logging every scheduled command at cron.err.
+# Keeps the nss-check/set-irq-affinity jobs intact (log level only).
+uci set system.@system[0].cronloglevel='9'
+uci commit system
+exit 0

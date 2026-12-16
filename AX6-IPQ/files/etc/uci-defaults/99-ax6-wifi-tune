@@ -1,0 +1,79 @@
+#!/bin/sh
+# AX6 radio defaults — IPQ8074 4x4 AX
+# Override country: echo CN > /etc/config/ax6_wifi_country && reboot
+# Runs once via uci-defaults on first boot.
+
+COUNTRY_FILE="/etc/config/ax6_wifi_country"
+COUNTRY="US"
+if [ -r "$COUNTRY_FILE" ]; then
+    COUNTRY="$(head -n 1 "$COUNTRY_FILE" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+fi
+case "$COUNTRY" in
+    [A-Z][A-Z]) ;;
+    *)
+        logger -t ax6-wifi-tune "Invalid country override '$COUNTRY'; using US"
+        COUNTRY="US"
+        ;;
+esac
+
+RADIOS="$(uci show wireless 2>/dev/null | awk -F'[.=]' '/=wifi-device/{print $2}')"
+
+for radio in $RADIOS; do
+    band="$(uci -q get "wireless.${radio}.band")"
+
+    uci -q set "wireless.${radio}.country=$COUNTRY"
+    uci -q set "wireless.${radio}.disabled=0"
+
+    uci -q set "wireless.${radio}.cell_density=0"
+    uci -q set "wireless.${radio}.legacy_rates=1"
+    uci -q set "wireless.${radio}.beacon_int=100"
+
+    # Keep broadly supported beamforming; leave MU-EDCA, BSS color and spatial
+    # reuse to ath11k/hostapd so they can adapt to the active channel.
+    uci -q set "wireless.${radio}.he_su_beamformer=1"
+    uci -q set "wireless.${radio}.he_su_beamformee=1"
+    uci -q set "wireless.${radio}.he_mu_beamformer=1"
+    uci -q set "wireless.${radio}.mu_beamformer=1"
+    uci -q set "wireless.${radio}.he_twt_required=0"
+    uci -q delete "wireless.${radio}.he_bss_color"
+    uci -q delete "wireless.${radio}.he_spr_sr_control"
+    uci -q delete "wireless.${radio}.he_spr_non_srg_obss_pd_max_offset"
+    uci -q delete "wireless.${radio}.he_default_pe_duration"
+
+    case "$band" in
+        5g)
+            uci -q set "wireless.${radio}.htmode=HE80"
+            cur_chan="$(uci -q get "wireless.${radio}.channel")"
+            if [ -z "$cur_chan" ] || [ "$cur_chan" = "auto" ]; then
+                uci -q set "wireless.${radio}.channel=36"
+            fi
+            # A fixed channel already bypasses ACS. Keep overlap scanning at
+            # the wifi-scripts default instead of forcing hostapd noscan.
+            uci -q delete "wireless.${radio}.noscan"
+            ;;
+        2g)
+            uci -q set "wireless.${radio}.htmode=HE40"
+            # Required by this wifi-scripts branch: its implicit default is 0,
+            # which disables ongoing 20/40 coexistence.
+            uci -q set "wireless.${radio}.ht_coex=1"
+            uci -q set "wireless.${radio}.channel=auto"
+            ;;
+    esac
+
+    # wifi-scripts uses txantenna/rxantenna and defaults both to all available
+    # chains. Remove obsolete underscore variants without forcing a chain mask.
+    uci -q delete "wireless.${radio}.tx_antenna"
+    uci -q delete "wireless.${radio}.rx_antenna"
+done
+
+if uci -q commit wireless; then
+    logger -t ax6-wifi-tune "WiFi configured: country=$COUNTRY, radios=$(echo "$RADIOS" | wc -w)"
+else
+    logger -t ax6-wifi-tune "ERROR: uci commit wireless failed — WiFi may use board defaults (CN)"
+fi
+
+# The static ax6-wifi-regdom service applies this before network startup on
+# subsequent boots. Apply it directly during the first-boot uci-defaults run.
+iw reg set "$COUNTRY" 2>/dev/null
+
+exit 0
