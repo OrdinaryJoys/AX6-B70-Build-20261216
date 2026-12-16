@@ -1,0 +1,115 @@
+# yamllint disable rule:line-length
+name: Sync upstream check
+
+on:
+  schedule:
+    - cron: '0 1 * * 1'    # 每周一 09:00 (CST)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+
+      - name: Probe upstream HEAD
+        id: probe
+        run: |
+          set -eo pipefail
+          set -a
+          . .github/ax6-nss-lock.env
+          set +a
+
+          failures=0
+          drift=0
+          compatible_pins=0
+
+          # Frozen baselines (e.g. main) predate the current lock set; their
+          # drift is reported but must not fail the run. Work branches
+          # (codex/*) keep the strict drift=0 gate.
+          case "${GITHUB_REF_NAME:-}" in
+            codex/*) enforce_drift=1 ;;
+            *) enforce_drift=0 ;;
+          esac
+          echo "branch=${GITHUB_REF_NAME:-?} enforce_drift=$enforce_drift"
+
+          probe() {
+            git ls-remote "$1" "$2" 2>/dev/null | awk 'NR == 1 { print $1 }' || true
+          }
+
+          check_locked() {
+            label="$1"
+            url="$2"
+            ref="$3"
+            locked="$4"
+            policy="${5:-current}"
+            remote="$(probe "$url" "$ref")"
+            if [ -z "$remote" ]; then
+              echo "| $label | \`$locked\` | unreachable |" >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::$label is unreachable"
+              failures=$((failures + 1))
+            elif [ "$remote" = "$locked" ]; then
+              echo "| $label | \`$locked\` | current |" >> "$GITHUB_STEP_SUMMARY"
+            else
+              if [ "$policy" = compatible-security-backport ] || \
+                 [ "$policy" = unselected-compatibility-pin ]; then
+                echo "| $label | \`$locked\` | compatibility pin; HEAD: \`$remote\` |" >> "$GITHUB_STEP_SUMMARY"
+                echo "::warning::$label intentionally remains at validated compatibility lock $locked; current HEAD is $remote"
+                compatible_pins=$((compatible_pins + 1))
+              else
+                echo "| $label | \`$locked\` | drift: \`$remote\` |" >> "$GITHUB_STEP_SUMMARY"
+                echo "::warning::$label moved from $locked to $remote"
+                drift=$((drift + 1))
+              fi
+            fi
+          }
+
+          probe_reference() {
+            label="$1"
+            url="$2"
+            ref="$3"
+            remote="$(probe "$url" "$ref")"
+            if [ -z "$remote" ]; then
+              echo "| $label | reference only | unreachable |" >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::$label is unreachable"
+              failures=$((failures + 1))
+            else
+              echo "| $label | reference only | \`$remote\` |" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+
+          {
+            echo "## Weekly AX6 build lock probe ($(date -u +%F))"
+            echo ""
+            echo "| repository | locked | status/current HEAD |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          check_locked "OrdinaryJoys/immortalwrt-nss $SOURCE_TRACKING_BRANCH" "$SOURCE_REPO" "refs/heads/$SOURCE_TRACKING_BRANCH" "$SOURCE_COMMIT"
+          check_locked "qosmio/sqm-scripts-nss main" "$SQM_SCRIPTS_NSS_URL" refs/heads/main "$SQM_SCRIPTS_NSS_COMMIT"
+          check_locked "OrdinaryJoys/luci $LUCI_FEED_TRACKING_BRANCH" "$LUCI_FEED_URL" "refs/heads/$LUCI_FEED_TRACKING_BRANCH" "$LUCI_FEED_COMMIT"
+          check_locked "immortalwrt/packages HEAD" "$PACKAGES_FEED_URL" HEAD "$PACKAGES_FEED_COMMIT" "$PACKAGES_FEED_POLICY"
+          check_locked "openwrt/routing HEAD" "$ROUTING_FEED_URL" HEAD "$ROUTING_FEED_COMMIT" "$ROUTING_FEED_POLICY"
+          check_locked "openwrt/telephony HEAD" "$TELEPHONY_FEED_URL" HEAD "$TELEPHONY_FEED_COMMIT"
+          check_locked "openwrt/video HEAD" "$VIDEO_FEED_URL" HEAD "$VIDEO_FEED_COMMIT" "$VIDEO_FEED_POLICY"
+          check_locked "jerrykuku/luci-theme-argon HEAD" "$ARGON_THEME_URL" HEAD "$ARGON_THEME_COMMIT"
+          check_locked "jerrykuku/luci-app-argon-config HEAD" "$ARGON_CONFIG_URL" HEAD "$ARGON_CONFIG_COMMIT"
+          probe_reference "vernesong/OpenClash ${OPENCLASH_REF:-master}" "$OPENCLASH_URL" "refs/heads/${OPENCLASH_REF:-master}"
+
+          probe_reference "OrdinaryJoys/immortalwrt-nss main" https://github.com/OrdinaryJoys/immortalwrt-nss.git refs/heads/main
+          probe_reference "LiBwrt/LibWrt 25.12-nss" https://github.com/LiBwrt/LibWrt.git refs/heads/25.12-nss
+          probe_reference "VIKINGYFY/immortalwrt main" https://github.com/VIKINGYFY/immortalwrt.git refs/heads/main
+          probe_reference "qosmio/openwrt-ipq main-nss" https://github.com/qosmio/openwrt-ipq.git refs/heads/main-nss
+          probe_reference "qosmio/openwrt-ipq 25.12-nss" https://github.com/qosmio/openwrt-ipq.git refs/heads/25.12-nss
+          probe_reference "qosmio/nss-packages NSS-12.5-K6.x" https://github.com/qosmio/nss-packages.git refs/heads/NSS-12.5-K6.x
+          probe_reference "openwrt/qca-nss-dp openwrt" https://github.com/openwrt/qca-nss-dp.git refs/heads/openwrt
+
+          {
+            echo ""
+            echo "Locked drift: $drift; compatibility pins: $compatible_pins; unreachable: $failures; enforce_drift=$enforce_drift"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$failures" -eq 0 ] && { [ "$enforce_drift" -eq 0 ] || [ "$drift" -eq 0 ]; }

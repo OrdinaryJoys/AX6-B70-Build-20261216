@@ -1,0 +1,575 @@
+# yamllint disable rule:line-length
+name: Build OpenWRT for AX6-IPQ
+
+on:
+  workflow_dispatch:
+
+env:
+  REPO_URL: https://github.com/LiBwrt/openwrt-6.x.git
+  REPO_BRANCH: main-nss
+  CONFIG_FILE: AX6-IPQ/.config-stock
+  EXTRA_CONFIG: AX6-IPQ/nss-extra.config
+  DIY_SH: AX6-IPQ/diy.sh
+  FILES: AX6-IPQ/files
+  TZ: Asia/Shanghai
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+
+      - name: Free disk space
+        uses: easimon/maximize-build-space@fc881a613ad2a34aca9c9624518214ebc21dfc0c  # v10
+        with:
+          root-reserve-mb: 10240
+          swap-size-mb: 1
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+
+      - name: Initialize environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -eo pipefail
+          # shellcheck disable=SC2086,SC2128
+          mapfile -t PKGS < <(grep -v '^\s*#' .github/depends-ubuntu-2204.txt | grep -v '^\s*$')
+          sudo -E apt-get -qq -o Acquire::Retries=3 update
+          sudo -E apt-get -qq -o Acquire::Retries=3 install -y --no-install-recommends "${PKGS[@]}"
+          sudo -E apt-get -qq clean
+          sudo chown -R "$USER":"$(id -gn)" "$GITHUB_WORKSPACE"
+
+      - name: Clone source code
+        run: |
+          set -eo pipefail
+          git clone "$REPO_URL" -b "$REPO_BRANCH" openwrt
+          echo "IPQ_SOURCE_COMMIT=$(git -C openwrt rev-parse HEAD)" >> "$GITHUB_ENV"
+          # Shared DNS overlay requires its reviewed source-side helper.
+          sh .github/scripts/verify-ax6-dns-source.sh openwrt
+
+      - name: Load locked external packages
+        run: |
+          set -eo pipefail
+          set -a
+          . .github/ax6-nss-lock.env
+          set +a
+          for name in \
+            ARGON_THEME_URL ARGON_THEME_COMMIT \
+            ARGON_CONFIG_URL ARGON_CONFIG_COMMIT \
+            OPENCLASH_URL OPENCLASH_REF; do
+            value="${!name:-}"
+            [ -n "$value" ] || {
+              echo "::error::$name is missing from .github/ax6-nss-lock.env"
+              exit 1
+            }
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+          for name in ARGON_THEME_COMMIT ARGON_CONFIG_COMMIT; do
+            value="${!name}"
+            [[ "$value" =~ ^[0-9a-f]{40}$ ]] || {
+              echo "::error::$name must be a full 40-character lowercase commit SHA"
+              exit 1
+            }
+          done
+
+      - name: Update & install feeds
+        working-directory: ./openwrt
+        run: |
+          set -eo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Load custom config and apply DIY
+        run: |
+          set -eo pipefail
+          rm -rf openwrt/files
+          [ -e "$FILES" ] && cp -r "$FILES" openwrt/files
+          [ -e "$CONFIG_FILE" ] && cp "$CONFIG_FILE" openwrt/.config
+          if [ -e "$EXTRA_CONFIG" ]; then
+            cat "$EXTRA_CONFIG" >> openwrt/.config
+          fi
+          chmod +x "$DIY_SH"
+          ( cd openwrt && "$GITHUB_WORKSPACE/$DIY_SH" )
+
+      - name: Verify local DNS ingress and V29 health contracts
+        run: |
+          set -eo pipefail
+          # These shared overlay checks do not validate the unlocked IPQ source.
+          sh tests/test-openclash-dns-health.sh
+          python3 tests/test-openclash-dns-scope.py
+          openclash_init=openwrt/package/luci-app-openclash/root/etc/init.d/openclash
+          python3 .github/scripts/inject-openclash-dns-scope.py check "$openclash_init"
+          python3 tests/test-openclash-dns-scope.py "$openclash_init"
+
+      - name: Verify tracked OpenClash inputs
+        run: |
+          set -eo pipefail
+          metadata=openwrt/.openclash-build.env
+          [ -s "$metadata" ] || {
+            echo "::error file=$metadata::OpenClash build metadata is missing"
+            exit 1
+          }
+          set -a
+          # shellcheck source=/dev/null
+          . "$metadata"
+          set +a
+          printf '%s\n' "$OPENCLASH_ACTUAL_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+          for name in \
+            OPENCLASH_RESOLVED_COMMIT OPENCLASH_ACTUAL_COMMIT \
+            OPENCLASH_CORE_COMMIT \
+            METACUBEXD_COMMIT ZASHBOARD_COMMIT; do
+            printf '%s\n' "${!name}" | grep -Eq '^[0-9a-f]{40}$' || {
+              echo "::error::$name is not a full commit SHA"
+              exit 1
+            }
+          done
+          [ "$OPENCLASH_ACTUAL_COMMIT" = "$OPENCLASH_RESOLVED_COMMIT" ] || {
+            echo "::error::OpenClash checked-out commit differs from the build-time resolved ref"
+            exit 1
+          }
+          for name in \
+            OPENCLASH_CORE_SHA256 METACUBEXD_ARCHIVE_SHA256 \
+            ZASHBOARD_ARCHIVE_SHA256; do
+            printf '%s\n' "${!name}" | grep -Eq '^[0-9a-f]{64}$' || {
+              echo "::error::$name is not a SHA256"
+              exit 1
+            }
+          done
+          for name in \
+            OPENCLASH_ACTUAL_VERSION OPENCLASH_RESOLVED_COMMIT \
+            OPENCLASH_ACTUAL_COMMIT \
+            OPENCLASH_CORE_COMMIT OPENCLASH_CORE_URL OPENCLASH_CORE_SHA256 \
+            METACUBEXD_REPO METACUBEXD_REF METACUBEXD_COMMIT \
+            METACUBEXD_ARCHIVE_SHA256 ZASHBOARD_REPO ZASHBOARD_REF \
+            ZASHBOARD_COMMIT ZASHBOARD_ARCHIVE_SHA256; do
+            [ -n "${!name}" ] || {
+              echo "::error::$name is missing from OpenClash build metadata"
+              exit 1
+            }
+            echo "$name=${!name}" >> "$GITHUB_ENV"
+          done
+
+      - name: Download package
+        working-directory: ./openwrt
+        run: |
+          set -eo pipefail
+          make defconfig
+          # 防御:defconfig 可能重新启用 CONFIG_KERNEL_WERROR,
+          # 导致 -Wmissing-prototypes 变成硬错误使外部模块编译失败。
+          sed -i 's/^CONFIG_KERNEL_WERROR=y$/# CONFIG_KERNEL_WERROR is not set/' .config
+          # NSS 冲突防护:若 nss-extra.config 已追加 NSS 驱动,则检查互斥包
+          # (LiBwrt/openwrt-6.x 不含 NSS 驱动时可安全跳过)
+          if grep -q '^CONFIG_PACKAGE_kmod-qca-nss-drv=y' .config; then
+            echo "[IPQ] NSS driver detected — enforcing conflict blacklist"
+            NSS_CONFLICTS="kmod-nf-flow kmod-ipt-offload kmod-nft-offload kmod-fast-classifier kmod-shortcut-fe kmod-shortcut-fe-cm"
+            for pkg in $NSS_CONFLICTS; do
+              sed -i "s|^CONFIG_PACKAGE_${pkg}=y$|# CONFIG_PACKAGE_${pkg} is not set|" .config
+            done
+            # 验证冲突包已清除
+            for pkg in $NSS_CONFLICTS; do
+              if grep -q "^CONFIG_PACKAGE_${pkg}=y$" .config; then
+                echo "::error::NSS conflict: CONFIG_PACKAGE_${pkg}=y still enabled after sed"
+                exit 2
+              fi
+            done
+            # 当前源树仍定义且 FW 12.5 不支持的选项强制 =n。
+            sed -i \
+              's|^CONFIG_NSS_DRV_WIFI_MESH_ENABLE=y$|# CONFIG_NSS_DRV_WIFI_MESH_ENABLE is not set|' \
+              .config
+            # 验证 NSS_DRV 不支持项已清除
+            if grep -q '^CONFIG_NSS_DRV_WIFI_MESH_ENABLE=y$' .config; then
+              echo "::error::NSS FW 12.5 unsupported: CONFIG_NSS_DRV_WIFI_MESH_ENABLE=y still enabled after sed"
+              exit 2
+            fi
+          fi
+          # kmod-nf-ipt: 确保 IP_NF_IPTABLES=m (kernel 6.18 默认关闭 LEGACY 框架)
+          # 缺失会导致 kmod-nf-ipt 空包 → firewall4 启动失败
+          for sym in CONFIG_IP_NF_IPTABLES CONFIG_IP6_NF_IPTABLES CONFIG_NETFILTER_XTABLES; do
+            if ! grep -q "^${sym}=[ym]" .config; then
+              echo "${sym}=m" >> .config
+            fi
+          done
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Compile firmware
+        working-directory: ./openwrt
+        run: |
+          set -eo pipefail
+          echo "$(nproc) thread compile"
+          make -j"$(nproc)" V=s || make -j1 V=s
+
+      - name: Validate final rootfs contents
+        run: |
+          set -eo pipefail
+          mapfile -d '' images < <(
+            find openwrt/bin/targets -type f -name '*-squashfs-sysupgrade.bin' -print0
+          )
+          if [ "${#images[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one squashfs sysupgrade image, found ${#images[@]}"
+            exit 1
+          fi
+          mkdir -p image-verify
+          tar -xf "${images[0]}" -C image-verify
+          rootfs="$(find image-verify -type f -name root -print -quit)"
+          [ -n "$rootfs" ] || {
+            echo "::error::Sysupgrade image does not contain a root filesystem"
+            exit 1
+          }
+          unsquashfs -ll "$rootfs" > image-verify/rootfs-files.txt
+          unsquashfs -cat "$rootfs" lib/upgrade/keep.d/luci-app-openclash \
+            > image-verify/openclash-keep
+          cmp -s AX6-IPQ/files/lib/upgrade/keep.d/luci-app-openclash \
+            image-verify/openclash-keep || {
+              echo "::error::Final rootfs OpenClash keep policy is not config/custom/overwrite"
+              diff -u AX6-IPQ/files/lib/upgrade/keep.d/luci-app-openclash \
+                image-verify/openclash-keep || true
+              exit 1
+            }
+          unsquashfs -cat "$rootfs" etc/uci-defaults/luci-openclash \
+            > image-verify/luci-openclash-defaults
+          .github/scripts/enforce-openclash-keep-policy.sh check \
+            image-verify/luci-openclash-defaults
+          unsquashfs -cat "$rootfs" etc/init.d/openclash \
+            > image-verify/openclash-init
+          .github/scripts/inject-openclash-rom-core-guard.sh check \
+            image-verify/openclash-init
+          AX6-IPQ/scripts/check-openclash-runtime-contract.sh \
+            image-verify/openclash-init
+          python3 .github/scripts/inject-openclash-dns-scope.py check \
+            image-verify/openclash-init
+          python3 tests/test-openclash-dns-scope.py image-verify/openclash-init
+          # Scope is local DNS redirect ingress, not every proxy/WAN chain.
+          unsquashfs -cat "$rootfs" etc/sysupgrade.conf \
+            > image-verify/sysupgrade.conf
+          cmp -s AX6-IPQ/files/etc/sysupgrade.conf image-verify/sysupgrade.conf || {
+            echo "::error::Final rootfs sysupgrade policy differs from the reviewed AX6 policy"
+            diff -u AX6-IPQ/files/etc/sysupgrade.conf image-verify/sysupgrade.conf || true
+            exit 1
+          }
+          if grep -Fxq '/usr/sbin/ax6-openclash-dns-health' image-verify/sysupgrade.conf; then
+            echo "::error::Final rootfs must not preserve old DNS helper over new ROM"
+            exit 1
+          fi
+
+          unsquashfs -cat "$rootfs" usr/sbin/ax6-openclash-dns-health \
+            > image-verify/ax6-openclash-dns-health
+          unsquashfs -cat "$rootfs" etc/init.d/ax6-openclash-dns-health \
+            > image-verify/ax6-openclash-dns-health.init
+          cmp AX6-IPQ/files/usr/sbin/ax6-openclash-dns-health \
+            image-verify/ax6-openclash-dns-health
+          cmp AX6-IPQ/files/etc/init.d/ax6-openclash-dns-health \
+            image-verify/ax6-openclash-dns-health.init
+          sh -n image-verify/ax6-openclash-dns-health
+          sh -n image-verify/ax6-openclash-dns-health.init
+          DNS_HEALTH_TEST_TARGET="$GITHUB_WORKSPACE/image-verify/ax6-openclash-dns-health" \
+          DNS_HEALTH_KEEP_TARGET="$GITHUB_WORKSPACE/image-verify/sysupgrade.conf" \
+          DNS_HEALTH_INIT_TARGET="$GITHUB_WORKSPACE/image-verify/ax6-openclash-dns-health.init" \
+            sh tests/test-openclash-dns-health-domains.sh
+          grep -Eq 'squashfs-root/etc/rc\.d/S92ax6-openclash-dns-health -> \.\./init\.d/ax6-openclash-dns-health$' \
+            image-verify/rootfs-files.txt
+
+          dnsmasq_source=openwrt/package/network/services/dnsmasq/files
+          unsquashfs -cat "$rootfs" etc/init.d/dnsmasq > image-verify/dnsmasq.init
+          unsquashfs -cat "$rootfs" usr/libexec/dns-redirect-scope > image-verify/dns-redirect-scope
+          cmp "$dnsmasq_source/dnsmasq.init" image-verify/dnsmasq.init
+          cmp "$dnsmasq_source/dns-redirect-scope.sh" image-verify/dns-redirect-scope
+          sh -n image-verify/dnsmasq.init
+          sh -n image-verify/dns-redirect-scope
+          for executable in \
+            'usr/sbin/ax6-openclash-dns-health' \
+            'etc/init\.d/ax6-openclash-dns-health' \
+            'etc/init\.d/dnsmasq' \
+            'usr/libexec/dns-redirect-scope'; do
+            grep -Eq "^-rwxr-xr-x[[:space:]].* squashfs-root/${executable}$" image-verify/rootfs-files.txt || {
+              echo "::error::Final rootfs DNS helper/init must be executable: $executable"
+              exit 1
+            }
+          done
+          # unsquashfs -cat does not preserve mode; the image's mode was checked above.
+          chmod +x image-verify/dns-redirect-scope
+          sh openwrt/tests/test-dns-redirect-scope.sh \
+            "$GITHUB_WORKSPACE/image-verify/dns-redirect-scope" "$GITHUB_WORKSPACE/image-verify/dnsmasq.init"
+          echo "Local DNS ingress and V29 rootfs contracts: PASS (not a general proxy exposure audit)"
+          for required in \
+            'lib/modules/.*/qca-ssdk\.ko' \
+            'lib/modules/.*/qca-nss-dp\.ko' \
+            'lib/modules/.*/qca-nss-drv\.ko' \
+            'lib/modules/.*/qca-nss-netlink\.ko' \
+            'lib/modules/.*/qca-nss-qdisc\.ko' \
+            'lib/modules/.*/ecm\.ko' \
+            'lib/modules/.*/act_nssmirred\.ko' \
+            'lib/modules/.*/zram\.ko' \
+            'etc/config/ecm' \
+            'etc/config/nss' \
+            'etc/config/pbuf' \
+            'etc/init\.d/qca-nss-ecm' \
+            'etc/init\.d/qca-nss-drv' \
+            'etc/init\.d/qca-nss-netlink' \
+            'etc/init\.d/qca-nss-pbuf' \
+            'etc/init\.d/set-irq-affinity' \
+            'etc/init\.d/smp_affinity' \
+            'etc/init\.d/zram' \
+            'etc/openclash/core/clash_meta' \
+            'lib/upgrade/keep\.d/luci-app-openclash' \
+            'etc/sysupgrade\.conf' \
+            'usr/share/openclash/ui/metacubexd/index\.html' \
+            'usr/share/openclash/ui/zashboard/index\.html' \
+            'etc/modprobe\.d/nss-no-flow\.conf' \
+            'etc/uci-defaults/95-ax6-zram-defaults' \
+            'etc/uci-defaults/96-ax6-nss-monitor' \
+            'etc/uci-defaults/98-nss-tune' \
+            'etc/uci-defaults/15_smp_affinity\.sh' \
+            'etc/sysctl\.d/99-ax6-tune\.conf' \
+            'etc/hotplug\.d/net/90-ax6-network-invariants' \
+            'etc/hotplug\.d/net/99-disable_offloads' \
+            'etc/hotplug\.d/net/100-disable_offloads_br_lan' \
+            'etc/init\.d/ax6-network-invariants' \
+            'lib/netifd/offload/disable_offloads\.sh' \
+            'usr/lib/sqm/nss-zk\.qos' \
+            'usr/bin/zerotier-fw4' \
+            'usr/bin/ax6-openclash-zerotier-bypass' \
+            'usr/sbin/ax6-zerotier-reconcile' \
+            'etc/init\.d/ax6-zerotier-reconcile' \
+            'sbin/nss-check' \
+            'sbin/ax6-config-audit' \
+            'etc/init\.d/ax6-wifi-regdom' \
+            'usr/sbin/ax6-network-invariants' \
+            'usr/sbin/ax6-irq-affinity'; do
+            grep -Eq "squashfs-root/${required}( ->|$)" image-verify/rootfs-files.txt || {
+              echo "::error::Final rootfs is missing required path: $required"
+              exit 1
+            }
+          done
+          unsquashfs -cat "$rootfs" etc/init.d/set-irq-affinity \
+            > image-verify/set-irq-affinity
+          for required in \
+            'rps_cpus' \
+            'rps_flow_cnt' \
+            'xps_cpus' \
+            '@.network[*].ports[*]' \
+            'board_detect' \
+            'get_uci_devices' \
+            'get_sysfs_devices' \
+            'sock_flow_entries=65535'; do
+            grep -Fq "$required" image-verify/set-irq-affinity || {
+              echo "::error::Final rootfs set-irq-affinity is missing: $required"
+              exit 1
+            }
+          done
+          if grep -Eq 'network\.globals\.rps|RPS/XPS skipped' \
+            image-verify/set-irq-affinity; then
+            echo "::error::Final rootfs contains the retired AX6 RPS opt-in gate"
+            exit 1
+          fi
+          if grep -Eq \
+            'squashfs-root/etc/(init\.d/ax6-irq-affinity|rc\.d/[SK][0-9]+ax6-irq-affinity)( ->|$)' \
+            image-verify/rootfs-files.txt; then
+            echo "::error::Final rootfs auto-enables the manual AX6 IRQ override"
+            exit 1
+          fi
+          for enabled in \
+            'etc/rc\.d/S10ax6-wifi-regdom' \
+            'etc/rc\.d/S12ax6-boot-guard' \
+            'etc/rc\.d/S15zram' \
+            'etc/rc\.d/S26qca-nss-ecm' \
+            'etc/rc\.d/S19qca-nss-pbuf' \
+            'etc/rc\.d/S28qca-nss-drv' \
+            'etc/rc\.d/S29qca-nss-netlink' \
+            'etc/rc\.d/S91ax6-zerotier-reconcile' \
+            'etc/rc\.d/S93smp_affinity' \
+            'etc/rc\.d/S95ax6-network-invariants' \
+            'etc/rc\.d/S99set-irq-affinity'; do
+            grep -Eq "squashfs-root/${enabled}( ->|$)" image-verify/rootfs-files.txt || {
+              echo "::error::Final rootfs is missing required startup link: $enabled"
+              exit 1
+            }
+          done
+          unsquashfs -cat "$rootfs" etc/modprobe.d/ath11k.conf \
+            > image-verify/ath11k.conf
+          grep -Fqx 'options ath11k frame_mode=2' image-verify/ath11k.conf
+          grep -Fqx 'options ath11k nss_offload=1' image-verify/ath11k.conf
+          if grep -Eq '^[[:space:]]*options[[:space:]]+ath11k[[:space:]].*rx_hash=' \
+            image-verify/ath11k.conf; then
+            echo "::error::Final rootfs contains unsupported ath11k rx_hash parameter"
+            exit 1
+          fi
+          unsquashfs -cat "$rootfs" usr/lib/opkg/status \
+            > image-verify/opkg-status
+          target_dir=$(dirname "${images[0]}")
+          mapfile -d '' device_manifests < <(
+            find "$target_dir" -maxdepth 1 -type f -name '*.manifest' -print0
+          )
+          if [ "${#device_manifests[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one device package manifest, found ${#device_manifests[@]}"
+            exit 1
+          fi
+          .github/scripts/verify-device-manifest.sh \
+            "${device_manifests[0]}" image-verify/opkg-status
+          openclash_version=$(awk '
+            BEGIN { RS=""; FS="\n" }
+            {
+              package=""; version=""
+              for (i = 1; i <= NF; i++) {
+                if ($i ~ /^Package: /) package=substr($i, 10)
+                if ($i ~ /^Version: /) version=substr($i, 10)
+              }
+              if (package == "luci-app-openclash") print version
+            }
+          ' image-verify/opkg-status)
+          [ "$openclash_version" = "$OPENCLASH_ACTUAL_VERSION" ] || {
+            echo "::error::OpenClash package version mismatch: metadata=$OPENCLASH_ACTUAL_VERSION rootfs=${openclash_version:-missing}"
+            exit 1
+          }
+          unsquashfs -cat "$rootfs" etc/openclash/core/clash_meta \
+            > image-verify/clash_meta
+          printf '%s  %s\n' "$OPENCLASH_CORE_SHA256" image-verify/clash_meta |
+            sha256sum -c -
+          readelf -h image-verify/clash_meta 2>/dev/null | grep -Eq '^  Machine:[[:space:]]+AArch64$' || {
+            echo "::error::Final rootfs OpenClash core is not AArch64"
+            exit 1
+          }
+          unsquashfs -cat "$rootfs" etc/init.d/openclash \
+            > image-verify/openclash.init
+          grep -Fq '/usr/bin/ax6-openclash-zerotier-bypass' \
+            image-verify/openclash.init || {
+              echo "::error::Final rootfs OpenClash init is missing the ZeroTier bypass hook"
+              exit 1
+            }
+          unsquashfs -cat "$rootfs" usr/sbin/ax6-zerotier-reconcile \
+            > image-verify/ax6-zerotier-reconcile
+          unsquashfs -cat "$rootfs" usr/bin/ax6-openclash-zerotier-bypass \
+            > image-verify/ax6-openclash-zerotier-bypass
+          unsquashfs -cat "$rootfs" etc/init.d/ax6-zerotier-reconcile \
+            > image-verify/ax6-zerotier-reconcile.init
+          grep -Fq 'read_stable_settings' image-verify/ax6-zerotier-reconcile
+          grep -Fq 'nft_iface_predicate()' image-verify/ax6-zerotier-reconcile || {
+            echo "::error::Final rootfs ZeroTier reconciler is missing scalar interface predicates"
+            exit 1
+          }
+          if grep -Fq 'nft_iface_set()' image-verify/ax6-zerotier-reconcile; then
+            echo "::error::Final rootfs contains the obsolete ZeroTier interface-set renderer"
+            exit 1
+          fi
+          # shellcheck disable=SC2016 # Match the literal runtime transaction variable.
+          grep -Fq 'nft -c -f "$TRANSACTION"' image-verify/ax6-zerotier-reconcile || {
+            echo "::error::Final rootfs ZeroTier reconciler is missing nft transaction validation"
+            exit 1
+          }
+          grep -Fq 'AX6 ZeroTier UDP self bypass' image-verify/ax6-openclash-zerotier-bypass
+          grep -Fqx 'START=91' image-verify/ax6-zerotier-reconcile.init
+          if grep -Eq 'fw4[[:space:]]+reload|/etc/init\.d/(firewall|openclash|zerotier)[[:space:]]+(reload|restart)' \
+              image-verify/ax6-zerotier-reconcile image-verify/ax6-openclash-zerotier-bypass; then
+            echo "::error::Final rootfs ZeroTier reconciliation reloads a network service"
+            exit 1
+          fi
+
+          unsquashfs -cat "$rootfs" etc/init.d/ax6-boot-guard \
+            > image-verify/ax6-boot-guard.init
+          for required in \
+            'disable_offloads:1' \
+            'disable_gro_list:1' \
+            'offload_host_ifaces:br-lan' \
+            'offload_physical_policy:report'; do
+            grep -Fq "$required" image-verify/ax6-boot-guard.init || {
+              echo "::error::Final rootfs boot guard is missing ECM migration: $required"
+              exit 1
+            }
+          done
+          unsquashfs -cat "$rootfs" etc/init.d/ax6-network-invariants \
+            > image-verify/ax6-network-invariants.init
+          [ "$(grep -Ec '^[[:space:]]*disable_offload([[:space:]]|$)' image-verify/ax6-network-invariants.init)" -eq 1 ] || {
+            echo "::error::Final rootfs network invariants contains duplicate offload passes"
+            exit 1
+          }
+
+          unsquashfs -cat "$rootfs" etc/init.d/qca-nss-pbuf \
+            > image-verify/qca-nss-pbuf.init
+          grep -Fqx 'START=19' image-verify/qca-nss-pbuf.init
+          for required in \
+            ath11k_sysfs_device_available \
+            wait_for_ath11k_nss_offload \
+            wait_for_nss_sysctls \
+            'confirming dev.nss.n2hcfg.n2h_high_water_core0'; do
+            grep -Fq "$required" image-verify/qca-nss-pbuf.init || {
+              echo "::error::Final rootfs qca-nss-pbuf is missing source fix: $required"
+              exit 1
+            }
+          done
+          echo "Final rootfs validation: PASS"
+
+      - name: Stage release artifacts
+        run: |
+          set -eo pipefail
+          mkdir -p upload
+          find openwrt/bin/targets -type f \( -name '*.ubi' -o -name '*.bin' -o -name '*.itb' \) -exec cp {} upload/ \;
+          mapfile -d '' sysupgrade_images < <(
+            find openwrt/bin/targets -type f -name '*-squashfs-sysupgrade.bin' -print0
+          )
+          if [ "${#sysupgrade_images[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one squashfs sysupgrade image, found ${#sysupgrade_images[@]}"
+            exit 1
+          fi
+          target_dir=$(dirname "${sysupgrade_images[0]}")
+          mapfile -d '' device_manifests < <(
+            find "$target_dir" -maxdepth 1 -type f -name '*.manifest' -print0
+          )
+          if [ "${#device_manifests[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one device package manifest, found ${#device_manifests[@]}"
+            exit 1
+          fi
+          cp "${device_manifests[0]}" upload/
+          manifest_file=$(basename "${device_manifests[0]}")
+          manifest_sha256=$(sha256sum "upload/$manifest_file")
+          manifest_sha256=${manifest_sha256%% *}
+          # 附带 build info / checksums / read-only audit tools
+          find openwrt/bin/targets -type f \( -name 'config.buildinfo' -o -name 'feeds.buildinfo' -o -name 'version.buildinfo' \) -exec cp {} upload/ \; 2>/dev/null || true
+          [ -f AX6-IPQ/files/sbin/nss-check ] && cp AX6-IPQ/files/sbin/nss-check upload/nss-check.sh
+          [ -f AX6-IPQ/files/sbin/ax6-config-audit ] && cp AX6-IPQ/files/sbin/ax6-config-audit upload/ax6-config-audit.sh
+          {
+            echo "SOURCE_REPO=$REPO_URL"
+            echo "SOURCE_BRANCH=$REPO_BRANCH"
+            echo "SOURCE_COMMIT=$IPQ_SOURCE_COMMIT"
+            echo "ARGON_THEME_URL=$ARGON_THEME_URL"
+            echo "ARGON_THEME_COMMIT=$ARGON_THEME_COMMIT"
+            echo "ARGON_CONFIG_URL=$ARGON_CONFIG_URL"
+            echo "ARGON_CONFIG_COMMIT=$ARGON_CONFIG_COMMIT"
+            echo "OPENCLASH_URL=$OPENCLASH_URL"
+            echo "OPENCLASH_REF=$OPENCLASH_REF"
+            echo "OPENCLASH_ACTUAL_VERSION=$OPENCLASH_ACTUAL_VERSION"
+            echo "OPENCLASH_RESOLVED_COMMIT=$OPENCLASH_RESOLVED_COMMIT"
+            echo "OPENCLASH_ACTUAL_COMMIT=$OPENCLASH_ACTUAL_COMMIT"
+            echo "OPENCLASH_CORE_COMMIT=$OPENCLASH_CORE_COMMIT"
+            echo "OPENCLASH_CORE_URL=$OPENCLASH_CORE_URL"
+            echo "OPENCLASH_CORE_SHA256=$OPENCLASH_CORE_SHA256"
+            echo "METACUBEXD_REPO=$METACUBEXD_REPO"
+            echo "METACUBEXD_REF=$METACUBEXD_REF"
+            echo "METACUBEXD_COMMIT=$METACUBEXD_COMMIT"
+            echo "METACUBEXD_ARCHIVE_SHA256=$METACUBEXD_ARCHIVE_SHA256"
+            echo "ZASHBOARD_REPO=$ZASHBOARD_REPO"
+            echo "ZASHBOARD_REF=$ZASHBOARD_REF"
+            echo "ZASHBOARD_COMMIT=$ZASHBOARD_COMMIT"
+            echo "ZASHBOARD_ARCHIVE_SHA256=$ZASHBOARD_ARCHIVE_SHA256"
+            echo "DEVICE_MANIFEST_FILE=$manifest_file"
+            echo "DEVICE_MANIFEST_SHA256=$manifest_sha256"
+          } > upload/BUILD-PROVENANCE-AX6-IPQ.txt
+          ( cd upload && sha256sum -- * > SHA256SUMS )
+          ls -lh upload/
+
+      - name: Upload unvalidated backup artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: AX6_IPQ_UNVALIDATED_${{ github.sha }}
+          path: upload/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
