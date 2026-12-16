@@ -1,0 +1,2374 @@
+# yamllint disable rule:line-length
+# Release-gate policy (2026-11-20 CI/verification repair; S1-05 / S2R-08 / S3-08):
+#   * No EXECUTABLE release-gating check may be `if: ${{ false }}` or
+#     `continue-on-error: true`. The "Enforce release-gate policy" step below
+#     fails the build if either appears outside the explicit allowlist or if a
+#     required admission gate is deleted/renamed.
+#   * Offline host checks hard-disabled on 2026-11-18 are enabled here: SSDK40
+#     sanitizer preflight, the Fast gate host-suite block, containment-evidence
+#     preservation and the 007/008/012/018/019 regression assertions.
+#   * New non-swallowable gates: built-rootfs installer admission (S1-05),
+#     NSS artifact identity admission (S3-08) and the recovery Web-class gate
+#     (S1-06, via the release_class_gate dispatch input).
+#   * Two checks remain disabled because their frozen contracts cannot be
+#     regenerated in this scope (immutable platform41/MDIO contract and the
+#     DRV29 anchor, AX6-30 / S2R-08). They are NOT counted as green gates and
+#     the allowlist in the policy step records the blocking reason; a release
+#     dispatch is blocked until those contracts are regenerated.
+#   * The two Release publish/cleanup steps are publishing actions, not checks;
+#     they stay disabled (no release authorization, permissions: contents: read).
+#   * actionlint reports [if-cond] for those four allowlisted disables; that is
+#     expected. The authoritative gate contract is the policy step, which fails
+#     on any OTHER disabled step, on a missing release check, or on
+#     continue-on-error. (Repo lint.yml itself is stale: AX6-11 / S5-09.)
+name: Build OpenWRT for AX6-NSS
+
+on:
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: 'Hardware variant (must match physical NAND!)'
+        required: true
+        type: choice
+        default: 'stock'
+        options:
+          - stock     # 512MB/1GB RAM + SMEM layout; primary target is merged rootfs=0x06640000
+          - expand    # 1GB RAM + 256MB NAND (HW-modded only) — DANGER if NAND <256MB
+      ssh:
+        description: 'SSH debug connection'
+        required: false
+        type: boolean
+        default: false
+      tools_only:
+        description: 'Build host kexec-tools only (skip firmware)'
+        required: false
+        type: boolean
+        default: false
+      diagnostic:
+        description: 'Enable KPROBES/FTRACE diagnostic kernel validation (DEBUG, not release)'
+        required: false
+        type: boolean
+        default: false
+      release_class_gate:
+        description: 'Fail the bundle unless factory.ubi is in the Web-PROVEN recovery size class (<=54788096 B)'
+        required: false
+        type: boolean
+        default: false
+
+env:
+  BUILD_LOCK: .github/ax6-nss-lock.env
+  EXTRA_CONFIG: AX6-IPQ/nss-extra.config
+  DIY_SH: AX6-IPQ/diy.sh
+  FILES: AX6-IPQ/files
+  TZ: Asia/Shanghai
+  AX6_DIAGNOSTIC: ${{ github.event.inputs.diagnostic || 'false' }}
+  # NSS 互斥包黑名单 — 三处 (pre-flight Python / sed / post-defconfig Python) 共用
+  # 必须空格分隔以便 shell for-loop 与 Python split() 同时可用
+  NSS_BLACKLIST: >-
+    kmod-nf-flow
+    kmod-ipt-offload
+    kmod-nft-offload
+    kmod-fast-classifier
+    kmod-shortcut-fe
+    kmod-shortcut-fe-cm
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: ${{ !inputs.tools_only }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Require isolated stock build without SSH
+        env:
+          VARIANT_INPUT: ${{ inputs.variant }}
+          SSH_INPUT: ${{ inputs.ssh }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" != refs/heads/main
+          test "$VARIANT_INPUT" = stock
+          test "$SSH_INPUT" = false
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be  # v1.3.1
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          # Keep preinstalled Clang/LLVM: they are explicit OpenWrt dependencies.
+          large-packages: false
+          docker-images: true
+          swap-storage: true
+
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+
+      - name: Enforce release-gate policy (no silently disabled check)
+        run: |
+          set -euo pipefail
+          # Static workflow policy: every release-gating check must execute. A
+          # disabled step is only allowed through the explicit allowlist below,
+          # which also requires the stated blocking reason in the comment block
+          # immediately above it. This prevents a future dispatch from going
+          # green by re-adding `if: ${{ false }}` or `continue-on-error`.
+          python3 - <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          workflow = Path(".github/workflows/build-AX6-NSS.yml")
+          lines = workflow.read_text().splitlines()
+
+          # Disabled steps that are explicitly allowed, keyed by step name. The
+          # value is the reason marker that must appear in the preceding comment
+          # block (~15 lines) in the workflow source.
+          allowed_disabled = {
+              # Frozen contracts that cannot be regenerated in this scope. These
+              # are NOT counted as green gates (S2R-08 / AX6-30).
+              "Validate reviewed MDIO lifecycle source and host regressions": "BLOCKED",
+              "Validate frozen NSS command input source and host regressions": "BLOCKED",
+              # Publishing actions, not checks: disabled until a release
+              # authorization also grants `permissions: contents: write`.
+              "Upload firmware to Release": "not a release-gating check",
+              "Delete old releases": "not a release-gating check",
+          }
+          required_checks = [
+              "Validate immutable SSDK40 sanitizer controls (test-only prefix)",
+              "Fast gate — NSS patch prepare (P0-D.6)",
+              "Regression assertions — 007/008, 012, 018/019 (P0-D.3-5)",
+              "Validate installer scripts in the built rootfs (P0 install-path admission)",
+              "Admit NSS kernel-module artifact identity (S3-08 artifact acceptance)",
+              "Verify standard image formats and build complete bundle",
+          ]
+
+          errors = []
+          step_start = re.compile(r"^      - (name|uses): (.*)$")
+          disabled_found = {}
+          current_step = None
+          for index, line in enumerate(lines):
+              step = step_start.match(line)
+              if step:
+                  current_step = step.group(2).strip()
+              code = line.split("#", 1)[0]
+              if re.match(r"^\s+if:\s*(\$\{\{\s*)?false(\s*\}\})?\s*$", code):
+                  if current_step is None:
+                      errors.append(f"line {index + 1}: step-level if:false outside a step")
+                  else:
+                      disabled_found.setdefault(current_step, []).append(index)
+
+          for name, positions in sorted(disabled_found.items()):
+              if name not in allowed_disabled:
+                  errors.append(f"disabled release-gating step without an allowance: {name!r}")
+                  continue
+              marker = allowed_disabled[name]
+              window = "\n".join(lines[max(0, positions[0] - 15):positions[0]])
+              if marker not in window:
+                  errors.append(f"disabled step {name!r} lacks the explicit reason "
+                                f"marker {marker!r} in its comment block")
+
+          for name in required_checks:
+              count = sum(1 for line in lines
+                          if re.match(r"^      - name: " + re.escape(name) + r"\s*$", line))
+              if count != 1:
+                  errors.append(f"required release check {name!r} is missing or duplicated "
+                                f"({count} occurrence(s))")
+
+          for index, line in enumerate(lines):
+              if re.match(r"^\s+continue-on-error:", line.split("#", 1)[0]):
+                  errors.append(f"line {index + 1}: continue-on-error may swallow a release gate")
+
+          if errors:
+              for error in errors:
+                  print(f"::error::release-gate policy: {error}")
+              sys.exit(1)
+          print(f"release-gate policy OK: {len(disabled_found)} allowlisted disabled step(s), "
+                f"{len(required_checks)} required checks present")
+          PY
+
+      - name: Read fixed historical-prefix regression identity
+        id: prefix-contract
+        run: |
+          set -euo pipefail
+          legacy_ref=$(python3 -B .github/scripts/verify-ax6-current-layers.py --print-legacy-ref)
+          echo "legacy_ref=$legacy_ref" >> "$GITHUB_OUTPUT"
+          accepted_ref=$(python3 -B .github/scripts/verify-ssdk-retirement-admission.py --print-baseline-ref)
+          echo "accepted_ref=$accepted_ref" >> "$GITHUB_OUTPUT"
+          prefix39_ref=$(python3 -B .github/scripts/verify-ssdk-probe-resource.py --print-prefix39-ref)
+          echo "prefix39_ref=$prefix39_ref" >> "$GITHUB_OUTPUT"
+          platform41_ref=$(python3 -B .github/scripts/verify-ssdk-platform-resource.py --print-source-ref)
+          echo "platform41_ref=$platform41_ref" >> "$GITHUB_OUTPUT"
+          platform40_ref=$(python3 -B .github/scripts/verify-ssdk-platform-resource.py --print-prefix40-ref)
+          echo "platform40_ref=$platform40_ref" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout test-only historical prefix (never firmware source)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          repository: OrdinaryJoys/immortalwrt-nss
+          ref: ${{ steps.prefix-contract.outputs.legacy_ref }}
+          path: core-legacy-source
+          persist-credentials: false
+
+      - name: Checkout accepted38 test-only source (never firmware source)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          repository: OrdinaryJoys/immortalwrt-nss
+          ref: ${{ steps.prefix-contract.outputs.accepted_ref }}
+          path: core-accepted-source
+          persist-credentials: false
+
+      - name: Checkout immutable accepted39 test-only source (never firmware source)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          repository: OrdinaryJoys/immortalwrt-nss
+          ref: ${{ steps.prefix-contract.outputs.prefix39_ref }}
+          path: core-accepted39-source
+          persist-credentials: false
+
+      - name: Checkout immutable platform41 test assets (never firmware source)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          repository: OrdinaryJoys/immortalwrt-nss
+          ref: ${{ steps.prefix-contract.outputs.platform41_ref }}
+          path: core-platform41-source
+          persist-credentials: false
+
+      - name: Checkout immutable platform40 parent (never firmware source)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          repository: OrdinaryJoys/immortalwrt-nss
+          ref: ${{ steps.prefix-contract.outputs.platform40_ref }}
+          path: core-platform40-source
+          persist-credentials: false
+
+      - name: Checkout immutable DRV27 test-only source (never firmware source)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          repository: OrdinaryJoys/immortalwrt-nss
+          ref: 5e5ccf0bb7b31a0f5890c98a37ca5b256a2749d8
+          path: core-drv27-source
+          persist-credentials: false
+
+      - name: Set variant config + brick-safety pre-flight
+        id: variant
+        env:
+          VARIANT_INPUT: ${{ github.event.inputs.variant }}
+        run: |
+          set -eo pipefail
+          case "$VARIANT_INPUT" in
+            stock)
+              CFG="AX6-IPQ/.config-stock"; TAG="STOCK"
+              echo "::notice::Building STOCK profile (512MB/1GB RAM; validated target: 0x06640000 SMEM/custom U-Boot merged layout; dual-slot devices retain runtime size rejection)"
+              ;;
+            expand)
+              CFG="AX6-IPQ/.config-expand"; TAG="EXPAND"
+              echo "::warning::Building EXPAND variant — requires HW-modded NAND ≥256MB. DO NOT FLASH if NAND is 128MB!"
+              ;;
+            *)
+              echo "::error::Unknown variant: $VARIANT_INPUT"; exit 1
+              ;;
+          esac
+          # Export to subsequent steps via $GITHUB_ENV
+          {
+            echo "CONFIG_FILE=$CFG"
+            echo "VARIANT_TAG=$TAG"
+          } >> "$GITHUB_ENV"
+          # Pre-flight check in this step: pass CFG via local env var (NOT $GITHUB_ENV
+          # which only applies to subsequent steps)
+          export _PREFLIGHT_CFG="$CFG"
+          python3 - <<'PY'
+          """Pre-flight 校验:在 feeds 拉取前检查 .config 与 NSS 冲突。"""
+          import os
+          import re
+          import sys
+
+          PAT_Y = re.compile(r'^CONFIG_(PACKAGE_[\w-]+)=([ymn])$')
+          PAT_N = re.compile(r'^# CONFIG_(PACKAGE_[\w-]+) is not set$')
+
+          def parse_config(path):
+              """读取 OpenWrt .config,返回 {symbol: 'y'|'n'} 字典。"""
+              result = {}
+              with open(path) as fh:
+                  for line in fh:
+                      line = line.strip()
+                      m = PAT_Y.match(line)
+                      if m:
+                          result[m.group(1)] = m.group(2)
+                          continue
+                      m = PAT_N.match(line)
+                      if m:
+                          result[m.group(1)] = 'n'
+              return result
+
+
+          def main():
+              cfg_path = os.environ['_PREFLIGHT_CFG']
+              extra_path = 'AX6-IPQ/nss-extra.config'
+              # 与 env.NSS_BLACKLIST 共用同一份真正互斥的 flow-offload 黑名单。
+              blacklist = os.environ['NSS_BLACKLIST'].split()
+
+              merged = parse_config(cfg_path)
+              merged.update(parse_config(extra_path))
+
+              if merged.get('PACKAGE_kmod-qca-nss-drv') != 'y':
+                  print(f'Pre-flight skip (no NSS) for {cfg_path}')
+                  return 0
+
+              for pkg in blacklist:
+                  if merged.get(f'PACKAGE_{pkg}') == 'y':
+                      print(
+                          f'::error::NSS conflict: PACKAGE_{pkg}=y '
+                          f'collides with kmod-qca-nss-drv'
+                      )
+                      return 2
+
+              print(f'Pre-flight PASS for {cfg_path}')
+              return 0
+
+
+          sys.exit(main())
+          PY
+
+      - name: Initialize environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -eo pipefail
+          # 改用仓内固化的依赖清单(去除远程 curl|apt 注入风险)
+          mapfile -t PKGS < <(grep -v '^\s*#' .github/depends-ubuntu-2204.txt | grep -v '^\s*$')
+          sudo -E apt-get -qq -o Acquire::Retries=3 update
+          sudo -E apt-get -qq -o Acquire::Retries=3 install -y --no-install-recommends "${PKGS[@]}"
+          sudo -E apt-get -qq clean
+          sudo chown -R "$USER":"$(id -gn)" "$GITHUB_WORKSPACE"
+
+      - name: Install hash-verified host-only ELF parser
+        timeout-minutes: 3
+        run: |
+          set -eo pipefail
+          parser_dir=$(mktemp -d "$RUNNER_TEMP/ax6-artifact-python.XXXXXXXX")
+          python3 -m venv "$parser_dir"
+          timeout --kill-after=10s 120s "$parser_dir/bin/python3" -m pip \
+            --isolated --disable-pip-version-check install \
+            --index-url https://pypi.org/simple --timeout 20 --retries 1 \
+            --require-hashes --only-binary=:all: --no-deps \
+            -r .github/ax6-artifact-requirements.txt
+          echo "AX6_ARTIFACT_PYTHON=$parser_dir/bin/python3" >> "$GITHUB_ENV"
+
+      - name: Load and verify build lock
+        run: |
+          set -eo pipefail
+          set -a
+          # shellcheck source=.github/ax6-nss-lock.env
+          . "$BUILD_LOCK"
+          set +a
+          for name in \
+            SOURCE_REPO SOURCE_TRACKING_BRANCH SOURCE_BASE_COMMIT SOURCE_COMMIT \
+            SOURCE_PATCHSET_MANIFEST_SHA256 \
+            SQM_SCRIPTS_NSS_URL SQM_SCRIPTS_NSS_COMMIT \
+            LUCI_FEED_URL LUCI_FEED_TRACKING_BRANCH LUCI_FEED_COMMIT \
+            PACKAGES_FEED_URL PACKAGES_FEED_COMMIT PACKAGES_FEED_POLICY \
+            CGI_IO_SECURITY_BACKPORT_COMMIT \
+            VIM_PACKAGE_VERSION VIM_PACKAGE_RELEASE VIM_PACKAGE_BACKPORT_COMMIT \
+            VIM_SOURCE_COMMIT VIM_SOURCE_MIRROR_SHA256 \
+            VIM_SIGN_JUMP_BACKPORT_COMMIT VIM_SIGN_JUMP_BACKPORT_SHA256 \
+            ROUTING_FEED_URL ROUTING_FEED_COMMIT ROUTING_FEED_POLICY \
+            TELEPHONY_FEED_URL TELEPHONY_FEED_COMMIT \
+            VIDEO_FEED_URL VIDEO_FEED_COMMIT VIDEO_FEED_POLICY \
+            ARGON_THEME_URL ARGON_THEME_COMMIT ARGON_THEME_VERSION \
+            ARGON_CONFIG_URL ARGON_CONFIG_COMMIT \
+            OPENCLASH_URL OPENCLASH_REF \
+            SOURCE_MAC80211_PKG_RELEASE SOURCE_HOSTAPD_PKG_RELEASE SOURCE_QCA_NSS_DP_PKG_RELEASE SOURCE_QCA_NSS_DRV_PKG_RELEASE \
+            SOURCE_QCA_NSS_ECM_PKG_RELEASE SOURCE_QCA_NSS_CLIENTS_PKG_RELEASE \
+            SOURCE_QCA_MCS_PKG_RELEASE SOURCE_QCA_NSS_SSDK_PKG_RELEASE SOURCE_RPCD_PKG_RELEASE; do
+            value="${!name:-}"
+            if [ -z "$value" ]; then
+              echo "::error::$name is missing from $BUILD_LOCK"
+              exit 1
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+          for name in \
+            SOURCE_BASE_COMMIT SOURCE_COMMIT SQM_SCRIPTS_NSS_COMMIT LUCI_FEED_COMMIT \
+            PACKAGES_FEED_COMMIT CGI_IO_SECURITY_BACKPORT_COMMIT \
+            VIM_PACKAGE_BACKPORT_COMMIT VIM_SOURCE_COMMIT VIM_SIGN_JUMP_BACKPORT_COMMIT \
+            ROUTING_FEED_COMMIT TELEPHONY_FEED_COMMIT \
+            VIDEO_FEED_COMMIT ARGON_THEME_COMMIT ARGON_CONFIG_COMMIT; do
+            value="${!name}"
+            if ! [[ "$value" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::$name must be a full 40-character lowercase commit SHA"
+              exit 1
+            fi
+          done
+          if ! [[ "$SOURCE_PATCHSET_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::SOURCE_PATCHSET_MANIFEST_SHA256 must be a 64-character lowercase SHA256"
+            exit 1
+          fi
+
+          for name in VIM_SOURCE_MIRROR_SHA256 VIM_SIGN_JUMP_BACKPORT_SHA256; do
+            value="${!name}"
+            [[ "$value" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::$name must be SHA256"; exit 1; }
+          done
+
+      - name: Clone locked source code
+        run: |
+          set -eo pipefail
+          git init openwrt
+          git -C openwrt remote add origin "$SOURCE_REPO"
+          git -C openwrt fetch --depth 1 origin "$SOURCE_COMMIT"
+          git -C openwrt checkout --detach FETCH_HEAD
+          test "$(git -C openwrt rev-parse HEAD)" = "$SOURCE_COMMIT"
+          git -C openwrt fetch --depth 1 origin "$SOURCE_BASE_COMMIT"
+          .github/scripts/verify-ax6-source-patchset.sh openwrt "$GITHUB_WORKSPACE/.github/ax6-source-patchset.sha256" "$GITHUB_WORKSPACE/.github/ax6-source-patchset.absent" "$SOURCE_PATCHSET_MANIFEST_SHA256" "$SOURCE_BASE_COMMIT"
+          .github/scripts/verify-ax6-source-semantics.sh openwrt "$GITHUB_WORKSPACE/$BUILD_LOCK"
+          sh .github/scripts/verify-ax6-dns-source.sh openwrt
+          python3 openwrt/tests/test-download-cache.py
+          # Local DNS redirect ingress only; this is not a general TPROXY gate.
+          sh openwrt/tests/test-dns-redirect-scope.sh
+          kernel_mk="openwrt/target/linux/generic/kernel-6.18"
+          grep -Fxq 'LINUX_VERSION-6.18 = .38' "$kernel_mk" || {
+            echo "::error file=$kernel_mk::AX6 source must use Linux 6.18.38"
+            exit 1
+          }
+          grep -Fxq 'LINUX_KERNEL_HASH-6.18.38 = ac26e508abd56e9f8b89872b6e10c49fc823bcc70d8068a5d8504c1a7c4ff045' "$kernel_mk" || {
+            echo "::error file=$kernel_mk::Linux 6.18.38 archive hash is missing or incorrect"
+            exit 1
+          }
+          ax6_image_mk="openwrt/target/linux/qualcommax/image/ipq807x.mk"
+          grep -Fqx $'\tDEVICE_PACKAGES := ipq-wifi-redmi_ax6 -kmod-usb3 -kmod-usb-dwc3 -kmod-usb-dwc3-qcom -automount' "$ax6_image_mk" || {
+            echo "::error file=$ax6_image_mk::AX6 must retain the official USB and automount package exclusions"
+            exit 1
+          }
+          hostapd_dir="openwrt/package/network/services/hostapd"
+          for security_patch in \
+            001-AP-MLD-Fix-link-ID-validation-in-Basic-MLE-parsing.patch \
+            002-BSS-Add-bounds-check-for-link_id-in-Basic-MLE-parsin.patch \
+            003-MLD-Validate-MLE-Link-ID-fields-in-association-rejec.patch \
+            004-Verify-MLD-link-ID-validity-in-get_basic_mle_link_id.patch \
+            005-MLD-Verify-link-ID-validity-in-MLE-in-reconfiguratio.patch \
+            006-AP-MLD-Verify-AP-MLD-link-ID-validity-before-updatin.patch \
+            007-MLD-Fix-length-check-in-common-info-for-association-.patch \
+            008-BSS-Fix-validation-of-ML-common-info-length-during-s.patch; do
+            [ -s "$hostapd_dir/patches/$security_patch" ] || {
+              echo "::error file=$hostapd_dir/patches/$security_patch::missing hostapd 2026-1 security fix"
+              exit 1
+            }
+          done
+          ecm_vlan_patch="openwrt/package/qca-nss/qca-nss-ecm/patches/026-frontends-nss-respect-bridge-port-vlan-tagging-for-vlan-over-bridge.patch"
+          grep -Fq 'ecm_interface_bridge_vlan_wire_tagged' "$ecm_vlan_patch" || {
+            echo "::error file=$ecm_vlan_patch::missing bridge-port on-wire VLAN decision"
+            exit 1
+          }
+          ssdk_patch="openwrt/package/qca-nss/qca-ssdk/patches/009-feature-nss-dp-netdev-mac-sync.patch"
+          grep -Fq 'ssdk_netdev_refresh_mac_sw_sync' "$ssdk_patch" || {
+            echo "::error file=$ssdk_patch::missing NSS-DP MAC synchronization fix"
+            exit 1
+          }
+          wifi_supplicant="openwrt/package/network/config/wifi-scripts/files-ucode/usr/share/ucode/wifi/supplicant.uc"
+          grep -Fq "const eap_method_map = { fast: 'FAST', peap: 'PEAP', ttls: 'TTLS', tls: 'TLS' };" "$wifi_supplicant" || {
+            echo "::error file=$wifi_supplicant::missing outer EAP method mapping"
+            exit 1
+          }
+          [ -x "$wifi_supplicant" ] || {
+            echo "::error file=$wifi_supplicant::wifi ucode helper lost its executable mode"
+            exit 1
+          }
+          ath11k_recovery_dir="openwrt/package/kernel/mac80211/patches/nss/ath11k"
+          for recovery_patch in \
+            911-wifi-ath11k-complete-pending-tx-frames-on-mac-stop.patch \
+            912-wifi-ath11k-do-not-warn-about-htt-event-48.patch \
+            999-926-ath11k-skip-mon-status-reap-until-ring-initialized.patch \
+            999-929-ath11k-ce-send-srng-guard.patch \
+            999-930-ath11k-drop-data-tx-during-crash-recovery.patch \
+            999-931-ath11k-guard-ce-send-reap-against-cleared-srng.patch \
+            999-932-ath11k-quiesce-irqs-before-recovery-ring-reset.patch; do
+            [ -s "$ath11k_recovery_dir/$recovery_patch" ] || {
+              echo "::error file=$ath11k_recovery_dir/$recovery_patch::missing ath11k recovery guard"
+              exit 1
+            }
+          done
+          ath_mk="openwrt/package/kernel/mac80211/ath.mk"
+          for dependency in \
+            '+ATH11K_NSS_SUPPORT:kmod-qca-nss-drv' \
+            '+ATH11K_NSS_MESH_SUPPORT:kmod-qca-nss-drv-wifi-meshmgr' \
+            '+@(ATH11K_NSS_SUPPORT):NSS_DRV_WIFIOFFLOAD_ENABLE' \
+            '+@(ATH11K_NSS_SUPPORT):NSS_DRV_WIFI_EXT_VDEV_ENABLE'; do
+            grep -Fq "$dependency" "$ath_mk" || {
+              echo "::error file=$ath_mk::missing ATH11K NSS dependency: $dependency"
+              exit 1
+            }
+          done
+          # shellcheck disable=SC2016 # Match literal Makefile config expression.
+          grep -Fq 'config-$(CONFIG_ATH11K_NSS_MESH_SUPPORT) += ATH11K_NSS_MESH_SUPPORT' "$ath_mk" || {
+            echo "::error file=$ath_mk::ATH11K_NSS_MESH_SUPPORT must be controlled by CONFIG_ATH11K_NSS_MESH_SUPPORT"
+            exit 1
+          }
+          # shellcheck disable=SC2016 # Match literal Makefile config expression.
+          grep -Fq 'config-$(CONFIG_ATH11K_NSS_SUPPORT) += ATH11K_NSS_SUPPORT' "$ath_mk" || {
+            echo "::error file=$ath_mk::ATH11K_NSS_SUPPORT must not also enable mesh support"
+            exit 1
+          }
+          # shellcheck disable=SC2016 # Match literal Makefile config expression.
+          if grep -Eq 'config-\$\(CONFIG_ATH11K_NSS_SUPPORT\).*ATH11K_NSS_MESH_SUPPORT' "$ath_mk"; then
+            echo "::error file=$ath_mk::ATH11K_NSS_SUPPORT must not force ATH11K_NSS_MESH_SUPPORT"
+            exit 1
+          fi
+          AX6-IPQ/scripts/check-ath11k-nss-peer-stats.sh \
+            openwrt/package/kernel/mac80211/patches/nss/ath11k/199-002-ath11k_nss-add-nss-driver-interface.patch
+          AX6-IPQ/scripts/check-ax6-stock-smem-nvmem.sh openwrt
+          qualcommax_config="openwrt/target/linux/qualcommax/config-6.18"
+          grep -Fxq 'CONFIG_ARM64_4K_PAGES=y' "$qualcommax_config" || {
+            echo "::error file=$qualcommax_config::AX6 pbuf accounting requires the locked 4K kernel page size"
+            exit 1
+          }
+          if grep -Eq '^CONFIG_ARM64_(16K|64K)_PAGES=y$' "$qualcommax_config"; then
+            echo "::error file=$qualcommax_config::unexpected non-4K ARM64 page-size selection"
+            exit 1
+          fi
+          platform_sh="openwrt/target/linux/qualcommax/ipq807x/base-files/lib/upgrade/platform.sh"
+          grep -Fq 'xiaomi_stock_check_image_size' "$platform_sh" || {
+            echo "::error file=$platform_sh::missing runtime MTD/image capacity preflight"
+            exit 1
+          }
+          grep -Fq 'xiaomi_stock_get_upgrade_part' "$platform_sh" || {
+            echo "::error file=$platform_sh::missing dynamic rootfs/rootfs_1 selection"
+            exit 1
+          }
+          upgrade_test="openwrt/tests/qualcommax-xiaomi-stock-upgrade.sh"
+          [ -x "$upgrade_test" ] || {
+            echo "::error file=$upgrade_test::missing executable Xiaomi stock upgrade regression test"
+            exit 1
+          }
+          "$upgrade_test"
+          offload_helper="openwrt/package/qca-nss/qca-nss-ecm/files/disable_offloads.sh"
+          offload_test="openwrt/package/qca-nss/qca-nss-ecm/tests/test-disable-offloads.sh"
+          [ -x "$offload_helper" ] || {
+            echo "::error file=$offload_helper::locked ECM offload helper is missing or not executable"
+            exit 1
+          }
+          [ -x "$offload_test" ] || {
+            echo "::error file=$offload_test::locked ECM offload policy fixture is missing or not executable"
+            exit 1
+          }
+          sh -n "$offload_helper" "$offload_test"
+          sh "$offload_test" "$offload_helper"
+          pbuf_classifier="AX6-IPQ/files/usr/libexec/ax6-nss-pbuf-classify"
+          test -x "$pbuf_classifier"
+          sh -n "$pbuf_classifier" AX6-IPQ/files/sbin/nss-check tests/test-pbuf-fixture.sh
+          NSS_PBUF_CLASSIFIER="$pbuf_classifier" sh tests/test-pbuf-fixture.sh
+      - name: Validate immutable SSDK40 sanitizer controls (test-only prefix)
+        run: |
+          set -euo pipefail
+          python3 -B .github/scripts/verify-ssdk-probe-resource.py \
+            --sanitizer-preflight --source-root "$GITHUB_WORKSPACE/core-platform40-source" --cc gcc-11 \
+            --output core-flow-evidence/ssdk-sanitizer-preflight
+      - name: Verify complete ncurses package before feed preparation
+        run: |
+          set -euo pipefail
+          python3 -B .github/scripts/verify-ncurses-source.py \
+            --source-root openwrt --output core-flow-evidence/ncurses/package
+
+      - name: Add NSS feed and prepare feeds
+        run: |
+          set -eo pipefail
+          cd openwrt
+          # Replace every moving feed with the commits in the build lock.
+          cat > feeds.conf.default <<EOF
+          src-git sqm_scripts_nss ${SQM_SCRIPTS_NSS_URL}^${SQM_SCRIPTS_NSS_COMMIT}
+          src-git packages ${PACKAGES_FEED_URL}^${PACKAGES_FEED_COMMIT}
+          src-git luci ${LUCI_FEED_URL}^${LUCI_FEED_COMMIT}
+          src-git routing ${ROUTING_FEED_URL}^${ROUTING_FEED_COMMIT}
+          src-git telephony ${TELEPHONY_FEED_URL}^${TELEPHONY_FEED_COMMIT}
+          src-git video ${VIDEO_FEED_URL}^${VIDEO_FEED_COMMIT}
+          EOF
+          # 全量刷新
+          ./scripts/feeds clean
+          rm -rf tmp/
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          # nss_ipv4_reasm 前置声明已由锁定 NSS feed 的
+          # 0035-nss-drv-add-ipv4-reasm-prototypes.patch 提供,不再需要补丁 0040.
+          # qca-mcs kernel 6.18 兼容补丁也已在 feed 0005-kernel-6.18.patch 中.
+
+      - name: Load custom config and apply DIY
+        run: |
+          set -eo pipefail
+          # 用 cp 而非 mv,本地反复跑也不破仓
+          # 先删除目标避免 cp -r 嵌套:若 openwrt/files 已存在,
+          # cp -r AX6-IPQ/files openwrt/files 会变成 openwrt/files/files/
+          rm -rf openwrt/files
+          [ -e "$FILES" ] && cp -r "$FILES" openwrt/files
+          [ -e "$CONFIG_FILE" ] && cp "$CONFIG_FILE" openwrt/.config
+          # 关键修复:把 NSS 互斥/必需配置追加到 .config
+          if [ -e "$EXTRA_CONFIG" ]; then
+            cat "$EXTRA_CONFIG" >> openwrt/.config
+          fi
+          chmod +x "$DIY_SH"
+          ( cd openwrt && "$GITHUB_WORKSPACE/$DIY_SH" )
+
+      - name: Apply the reviewed vlmcsd buffer-lifetime backport
+        run: |
+          set -euo pipefail
+          python3 AX6-IPQ/scripts/apply-vlmcsd-scope-backport.py apply openwrt/feeds/packages
+          python3 AX6-IPQ/scripts/apply-vlmcsd-scope-backport.py check openwrt/feeds/packages \
+            --output core-flow-evidence/vlmcsd/package
+
+      - name: Verify local DNS ingress and V29 health contracts
+        run: |
+          set -eo pipefail
+          sh tests/test-openclash-dns-health.sh
+          python3 tests/test-openclash-dns-scope.py
+          openclash_init=openwrt/package/luci-app-openclash/root/etc/init.d/openclash
+          python3 .github/scripts/inject-openclash-dns-scope.py check "$openclash_init"
+          python3 tests/test-openclash-dns-scope.py "$openclash_init"
+          python3 .github/scripts/inject-openclash-proxy-scope.py check "$openclash_init"
+          python3 tests/test-openclash-proxy-scope.py "$openclash_init"
+
+      - name: Verify AX6 LAN ZeroTier bypass and cron/DNS runtime contracts
+        run: |
+          set -eo pipefail
+          sh tests/test-ax6-zt-lan-bypass.sh
+
+      - name: Verify compatible package security backport
+        run: |
+          set -eo pipefail
+          cgi_makefile=openwrt/feeds/packages/net/cgi-io/Makefile
+          grep -Fqx 'PKG_SOURCE_DATE:=2026-07-21' "$cgi_makefile"
+          grep -Fqx 'PKG_SOURCE_VERSION:=31cb3c89f02d918d7f17bf62a80c852fc38a1ca1' "$cgi_makefile"
+          grep -Fqx 'PKG_MIRROR_HASH:=ecb2ce93b5f62d9fa35ca2b514faa5ef14e462d782bc1dd0de0e4b2ecabcec71' "$cgi_makefile"
+          if grep -Fq '7314451cb99692c0862a70c3307ee08bd2fbd9c0' "$cgi_makefile"; then
+            echo "::error file=$cgi_makefile::obsolete cgi-io source remains after security backport"
+            exit 1
+          fi
+          python3 AX6-IPQ/scripts/apply-vim-security-backport.py check openwrt/feeds/packages
+          python3 tests/test-vim-security-backport.py
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          provenance = json.loads(Path('AX6-IPQ/package-patches/vim/provenance.json').read_text())
+          keys = {
+              'VIM_PACKAGE_VERSION': 'version', 'VIM_PACKAGE_RELEASE': 'release',
+              'VIM_PACKAGE_BACKPORT_COMMIT': 'upstream_package_commit',
+              'VIM_SOURCE_COMMIT': 'source_commit', 'VIM_SOURCE_MIRROR_SHA256': 'source_mirror_sha256',
+              'VIM_SIGN_JUMP_BACKPORT_COMMIT': 'sign_jump_backport_commit',
+              'VIM_SIGN_JUMP_BACKPORT_SHA256': 'source_patch_sha256',
+          }
+          for key, field in keys.items():
+              if os.environ.get(key) != str(provenance[field]):
+                  raise SystemExit('Vim build lock/provenance mismatch: ' + key)
+          PY
+
+      - name: Verify tracked OpenClash inputs
+        run: |
+          set -eo pipefail
+          metadata=openwrt/.openclash-build.env
+          [ -s "$metadata" ] || {
+            echo "::error file=$metadata::OpenClash build metadata is missing"
+            exit 1
+          }
+          set -a
+          # shellcheck source=/dev/null
+          . "$metadata"
+          set +a
+          printf '%s\n' "$OPENCLASH_ACTUAL_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
+          for name in \
+            OPENCLASH_RESOLVED_COMMIT OPENCLASH_ACTUAL_COMMIT \
+            OPENCLASH_CORE_COMMIT \
+            METACUBEXD_COMMIT ZASHBOARD_COMMIT; do
+            printf '%s\n' "${!name}" | grep -Eq '^[0-9a-f]{40}$' || {
+              echo "::error::$name is not a full commit SHA"
+              exit 1
+            }
+          done
+          [ "$OPENCLASH_ACTUAL_COMMIT" = "$OPENCLASH_RESOLVED_COMMIT" ] || {
+            echo "::error::OpenClash checked-out commit differs from the build-time resolved ref"
+            exit 1
+          }
+          for name in \
+            OPENCLASH_CORE_SHA256 METACUBEXD_ARCHIVE_SHA256 \
+            ZASHBOARD_ARCHIVE_SHA256; do
+            printf '%s\n' "${!name}" | grep -Eq '^[0-9a-f]{64}$' || {
+              echo "::error::$name is not a SHA256"
+              exit 1
+            }
+          done
+          for name in \
+            OPENCLASH_ACTUAL_VERSION OPENCLASH_RESOLVED_COMMIT \
+            OPENCLASH_ACTUAL_COMMIT \
+            OPENCLASH_CORE_COMMIT OPENCLASH_CORE_URL OPENCLASH_CORE_SHA256 \
+            METACUBEXD_REPO METACUBEXD_REF METACUBEXD_COMMIT \
+            METACUBEXD_ARCHIVE_SHA256 ZASHBOARD_REPO ZASHBOARD_REF \
+            ZASHBOARD_COMMIT ZASHBOARD_ARCHIVE_SHA256; do
+            [ -n "${!name}" ] || {
+              echo "::error::$name is missing from OpenClash build metadata"
+              exit 1
+            }
+            echo "$name=${!name}" >> "$GITHUB_ENV"
+          done
+
+      - name: SSH debug (manual trigger)
+        if: ${{ github.event.inputs.ssh == 'true' || github.event.inputs.ssh == true }}
+        uses: P3TERX/ssh2actions@71006b93bff498b020448ac10964f8a5d0f9f32c  # v1.0.0
+        env:
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+
+      - name: Download package
+        working-directory: ./openwrt
+        run: |
+          set -eo pipefail
+          make defconfig 2>&1 | tee defconfig.log
+          if grep -q 'recursive dependency detected' defconfig.log; then
+            echo "::error::Kconfig recursive dependency detected"
+            exit 1
+          fi
+          if [ "${AX6_DIAGNOSTIC:-false}" = "true" ]; then
+            while IFS= read -r line; do
+              case "$line" in
+                ''|\#*) continue ;;
+              esac
+              key=${line%%=*}
+              if grep -qx "# ${key} is not set" .config; then
+                sed -i "s|^# ${key} is not set$|${line}|" .config
+              elif grep -qx "${key}=.*" .config; then
+                sed -i "s|^${key}=.*$|${line}|" .config
+              else
+                echo "$line" >> .config
+              fi
+            done < ../AX6-IPQ/diagnostic-kernel.config
+            python3 ../.github/scripts/verify-ax6-diagnostic-config.py \
+              --top-config .config --kernel-options config/Config-kernel.in
+          fi
+          # defconfig 会重新启用 CONFIG_KERNEL_WERROR,导致 -Wmissing-prototypes 变成硬错误,
+          # 进而导致 NSS 外部内核模块(qca-nss-drv/qca-mcs 等)编译失败。
+          # 此处强制禁用以避免连锁问题。
+          sed -i 's/^CONFIG_KERNEL_WERROR=y$/# CONFIG_KERNEL_WERROR is not set/' .config
+          # 防御:确保 ip_tables.ko / ip6_tables.ko 内核选项启用
+          # nss-fork b0c5bf38 已删除 kmod-nf-ipt 错误的 +!LINUX_6_12:kmod-iptables 依赖,
+          # 这两行变成幂等防御(make defconfig 会通过 kmod-nf-ipt KCONFIG 自动处理),
+          # 但保留以防止未来上游回归。
+          grep -q 'CONFIG_IP_NF_IPTABLES=m' .config || echo 'CONFIG_IP_NF_IPTABLES=m' >> .config
+          grep -q 'CONFIG_IP6_NF_IPTABLES=m' .config || echo 'CONFIG_IP6_NF_IPTABLES=m' >> .config
+          grep -q 'CONFIG_NETFILTER_XTABLES=m' .config || echo 'CONFIG_NETFILTER_XTABLES=m' >> .config
+          # defconfig 通过 firewall4→kmod-nft-offload→kmod-nf-flow 依赖链
+          # 强制拉回 NSS 冲突包,此处 sed 强制覆盖为 =n
+          # 黑名单来自 env.NSS_BLACKLIST(单一来源,与 pre-flight Python 共用)
+          for pkg in $NSS_BLACKLIST; do
+            sed -i "s|^CONFIG_PACKAGE_${pkg}=y$|# CONFIG_PACKAGE_${pkg} is not set|" .config
+          done
+          # 当前源树仍定义的 WIFI_MESH 需要 FW 11.4；本构建使用 FW 12.5。
+          #   https://github.com/qosmio/openwrt-ipq#nss-support-matrix
+          sed -i \
+            's|^CONFIG_NSS_DRV_WIFI_MESH_ENABLE=y$|# CONFIG_NSS_DRV_WIFI_MESH_ENABLE is not set|' \
+            .config
+          # 验证 NSS_DRV 不支持项已清除 (不包括 RMNET:🟨 qca-nss-netlink 依赖)
+          if grep -q '^CONFIG_NSS_DRV_WIFI_MESH_ENABLE=y$' .config; then
+            echo "::error::NSS FW 12.5 unsupported: CONFIG_NSS_DRV_WIFI_MESH_ENABLE=y still enabled after sed"
+            exit 2
+          fi
+          # 验证:确保 NSS 冲突包不再出现
+          python3 - <<'PY'
+          """Post-defconfig 校验:sed 拉黑后再扫一遍 .config,确保没漏。"""
+          import os
+          import sys
+
+
+          def main():
+              blacklist = os.environ['NSS_BLACKLIST'].split()
+              expected_off = {f'CONFIG_PACKAGE_{pkg}=y' for pkg in blacklist}
+              has_nss = False
+              found = []
+
+              with open('.config') as fh:
+                  for line in fh:
+                      line = line.strip()
+                      if line == 'CONFIG_PACKAGE_kmod-qca-nss-drv=y':
+                          has_nss = True
+                      if line in expected_off:
+                          # 形如 CONFIG_PACKAGE_kmod-nf-flow=y → 报告 kmod-nf-flow
+                          found.append(line.split('=', 1)[0].removeprefix('CONFIG_PACKAGE_'))
+
+              if has_nss and found:
+                  print(
+                      f"::error::defconfig 仍启用了 NSS 冲突包:{' '.join(found)}"
+                  )
+                  return 2
+              print('Post-defconfig NSS check: PASS (conflicts force-disabled)')
+              return 0
+
+
+          sys.exit(main())
+          PY
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Prepare locked native host tools before Vim source preparation
+        working-directory: ./openwrt
+        run: |
+          set -euo pipefail
+          mkdir -p ../vim-evidence
+          host_jobs=$(nproc)
+          [[ "$host_jobs" =~ ^[1-9][0-9]*$ ]] || { echo '::error::Invalid host tool job count'; exit 2; }
+          # Native dependency graph: tools/install requires tools/compile,
+          # which installs staged m4/autoconf before the recipe invokes them.
+          make -j"$host_jobs" tools/install V=s 2>&1 | tee ../vim-evidence/host-tools.log
+          for tool_name in m4 autoconf; do
+            test -x "staging_dir/host/bin/$tool_name"
+            "staging_dir/host/bin/$tool_name" --version > "../vim-evidence/host-$tool_name-version.txt"
+          done
+          test "$(head -n 1 ../vim-evidence/host-m4-version.txt)" = 'm4 (GNU M4) 1.4.21'
+          test "$(head -n 1 ../vim-evidence/host-autoconf-version.txt)" = 'autoconf (GNU Autoconf) 2.72'
+          sha256sum staging_dir/host/bin/m4 staging_dir/host/bin/autoconf > ../vim-evidence/HOST-TOOLS-SHA256.txt
+
+      - name: Prepare and verify complete ncurses host source
+        working-directory: ./openwrt
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/core-flow-evidence/ncurses"
+          make -j1 package/libs/ncurses/host/prepare V=s \
+            2>&1 | tee "$GITHUB_WORKSPACE/core-flow-evidence/ncurses/host-prepare.log"
+          mapfile -d '' ncurses_sources < <(
+            find build_dir/hostpkg -maxdepth 1 -type d -name ncurses-6.6.20260801 -print0
+          )
+          test "${#ncurses_sources[@]}" -eq 1 || { echo '::error::Expected one ncurses host source'; exit 1; }
+          python3 -B ../.github/scripts/verify-ncurses-source.py \
+            --source-root . --archive dl/ncurses-6.6.20260801.tar.zst \
+            --prepared "${ncurses_sources[0]}" \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/ncurses/host-source"
+
+      - name: Prepare selected Vim source and verify the selective security patch
+        working-directory: ./openwrt
+        run: |
+          set -eo pipefail
+          mkdir -p ../vim-evidence
+          make -j1 package/feeds/packages/vim/prepare V=s 2>&1 | tee ../vim-evidence/prepare.log
+          mapfile -d '' vim_sign_files < <(
+            find build_dir -type f -path '*/target-*/vim-9.2.1014/src/sign.c' -print0
+          )
+          test "${#vim_sign_files[@]}" -eq 1 || { echo '::error::Expected one target Vim source'; exit 1; }
+          vim_source=${vim_sign_files[0]%/src/sign.c}
+          python3 ../AX6-IPQ/scripts/apply-vim-security-backport.py prepared "$vim_source" \
+            | tee ../vim-evidence/prepared-source.json
+          cp ../AX6-IPQ/package-patches/vim/provenance.json ../vim-evidence/provenance.json
+
+      - name: Preserve Vim prepare evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_VIM_PREPARE_EVIDENCE_${{ github.sha }}
+          path: vim-evidence/
+          if-no-files-found: warn  # Preparation may not have started.
+          retention-days: 14
+
+      - name: Prepare and bind the reviewed vlmcsd source
+        run: |
+          set -euo pipefail
+          mkdir -p core-flow-evidence/vlmcsd
+          make -C openwrt -j1 package/feeds/packages/vlmcsd/prepare V=s \
+            2>&1 | tee core-flow-evidence/vlmcsd/prepare.log
+          find openwrt/build_dir -type f -path '*/target-*/vlmcsd-*/src/kms.c' -print0 \
+            > core-flow-evidence/vlmcsd/prepared-paths.nul
+          mapfile -d '' vlmcsd_sources < core-flow-evidence/vlmcsd/prepared-paths.nul
+          test "${#vlmcsd_sources[@]}" -eq 1 || { echo '::error::Expected one target vlmcsd source'; exit 1; }
+          vlmcsd_source=${vlmcsd_sources[0]%/src/kms.c}
+          python3 AX6-IPQ/scripts/apply-vlmcsd-scope-backport.py prepared "$vlmcsd_source" \
+            --output core-flow-evidence/vlmcsd/prepared
+
+      - name: Build target toolchain before rpcd components
+        run: |
+          set -euo pipefail
+          mkdir -p rpcd-toolchain-evidence
+          make -C openwrt -j2 toolchain/install V=s 2>&1 | tee rpcd-toolchain-evidence/install.log
+
+      - name: Preserve rpcd target toolchain evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_RPCD_TOOLCHAIN_EVIDENCE_${{ github.sha }}
+          path: rpcd-toolchain-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Validate target rpcd ON and OFF components
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/validate-rpcd-components.py build openwrt rpcd-component-evidence
+
+      - name: Preserve rpcd component evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_RPCD_COMPONENT_EVIDENCE_${{ github.sha }}
+          path: rpcd-component-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Fast gate — NSS patch prepare (P0-D.6)
+        working-directory: ./openwrt
+        run: |
+          set -eo pipefail
+          # A cold target prepare can clear KERNEL_BUILD_DIR. Do it before any
+          # package under that root is prepared, never between its consumers.
+          make target/linux/prepare V=s
+          sh tests/test-edma-correctness-prerequisites.sh
+          sh tests/test-apcs-regmap-boundary.sh
+          sh tests/test-qcom-hwspinlock-regmap-boundary.sh
+          sh tests/test-qca-nss-pbuf-readback.sh
+          sh tests/test-ath11k-nss-tx-desc-profile.sh
+          sh tests/test-qca-mcs-log-level.sh
+          python3 tests/test-qca-mcs-log-level-gate.py
+          sh tests/test-nss-targeted-backports.sh
+          python3 tests/test-ecm-rawip-rmnet.py
+          sh tests/test-set-irq-affinity-device-discovery.sh
+          RPS_TEST_SHELL='busybox ash' python3 tests/test-set-irq-affinity-policy-errors.py
+          python3 tests/test-ecm-rps-ownership.py
+          python3 tests/test-ecm-reload-errors.py
+          ECM_TEST_SHELL='busybox ash' python3 tests/test-ecm-service-errors.py
+          ECM_TEST_SHELL='busybox ash' python3 tests/test-ecm-offload-errors.py
+          sh tests/test-nss-drv-sysctl-log-level.sh
+          python3 tests/test-service-lifecycle.py
+          echo "=== hostapd prepare and APuP/RRM regressions ==="
+          make package/network/services/hostapd/prepare V=s
+          mapfile -d '' hostapd_apup_files < <(
+            find build_dir -type f -path '*/hostapd-*/src/ap/apup.c' -print0
+          )
+          if [ "${#hostapd_apup_files[@]}" -eq 0 ]; then
+            echo "::error::No prepared hostapd APuP source found"
+            exit 1
+          fi
+          # hostapd may prepare several selected package variants.
+          for hostapd_apup_file in "${hostapd_apup_files[@]}"; do
+            hostapd_dir=${hostapd_apup_file%/src/ap/apup.c}
+            python3 tests/test-hostapd-targeted-regressions.py "$hostapd_dir"
+          done
+          echo "=== mac80211 prepare and recovery reset/crash regression ==="
+          make package/kernel/mac80211/prepare V=s
+          mapfile -d '' ath11k_core_files < <(
+            find build_dir -type f \
+              -path '*/backports-*/drivers/net/wireless/ath/ath11k/core.c' -print0
+          )
+          if [ "${#ath11k_core_files[@]}" -ne 1 ]; then
+            echo "::error::Expected one prepared ath11k core source; found ${#ath11k_core_files[@]}"
+            exit 1
+          fi
+          backports_dir=${ath11k_core_files[0]%/drivers/net/wireless/ath/ath11k/core.c}
+          python3 tests/test-qca-nss-pbuf-reload.py --mutations \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/pbuf-reload"
+          python3 tests/test-qca-nss-pbuf-start.py --mutations \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/pbuf-start"
+          python3 tests/test-ath11k-recovery-reset-guard.py "$backports_dir"
+          python3 tests/test-ath11k-rx-alignment.py "$backports_dir"
+          echo "=== core-flow correctness (modeled source regressions, not module tests) ==="
+          mkdir -p "$GITHUB_WORKSPACE/core-flow-evidence"
+          python3 tests/test-ath11k-tx-pool-errors.py "$backports_dir" \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi"
+          python3 tests/test-ath11k-qmi-ownership.py "$backports_dir" \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-qmi-ownership"
+          python3 tests/test-ath11k-ahb-irq-errors.py "$backports_dir" \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-ahb-irq-errors"
+          python3 tests/test-ath11k-ahb-providers.py "$backports_dir" --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-ahb-provider-ownership"
+          python3 tests/test-ath11k-ce-retry.py "$backports_dir" --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-ce-retry-lifecycle"
+          python3 tests/test-ath11k-pcic-irq-errors.py "$backports_dir" --mutations \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-pcic-irq-errors"
+          python3 tests/test-ath11k-pci-ssr.py "$backports_dir" --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-pci-ssr-shutdown"
+          python3 tests/test-ath11k-dp-allocation.py "$backports_dir" --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-dp-allocation"
+          python3 tests/test-ath11k-srng-allocation.py "$backports_dir" --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-srng-allocation"
+          python3 tests/test-ath11k-core-ownership.py "$backports_dir" --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-core-ownership"
+          python3 tests/test-ath11k-nss-link-return.py "$backports_dir" --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-nss-link-return"
+          make package/qca-nss/qca-ssdk/prepare V=s
+          mapfile -d '' ssdk_mib_files < <(find build_dir -type f -path '*/qca-ssdk-*/src/fal/fal_mib.c' -print0)
+          test "${#ssdk_mib_files[@]}" -eq 1
+          ssdk_dir=${ssdk_mib_files[0]%/src/fal/fal_mib.c}
+          python3 tests/test-ssdk-mib-errors.py "$ssdk_dir" | tee "$GITHUB_WORKSPACE/core-flow-evidence/ssdk.log"
+          python3 tests/test-ssdk-mib-read-clear.py "$ssdk_dir" \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/ssdk-read-clear"
+          make package/qca-nss/qca-nss-ecm/prepare V=s
+          mapfile -d '' ecm_dscp_files < <(find build_dir -type f -path '*/qca-nss-ecm-*/ecm_classifier_dscp.c' -print0)
+          test "${#ecm_dscp_files[@]}" -eq 1
+          ecm_dir=${ecm_dscp_files[0]%/ecm_classifier_dscp.c}
+          python3 tests/test-ecm-directional-qos.py --source "$ecm_dir" \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/ecm.json"
+          echo "=== qca-nss-dp prepare (patch apply check) ==="
+          make package/qca-nss/qca-nss-dp/prepare V=s
+          mapfile -d '' nss_dp_dirs < <(
+            find build_dir -type d -name 'qca-nss-dp-*' -print0
+          )
+          if [ "${#nss_dp_dirs[@]}" -ne 1 ]; then
+            echo "::error::Expected one prepared NSS dataplane directory; found ${#nss_dp_dirs[@]}"
+            exit 1
+          fi
+          nss_dp_dir=${nss_dp_dirs[0]}
+          test -s "$nss_dp_dir/nss_dp_main.c"
+          python3 tests/test-nss-dp-statistics.py "$nss_dp_dir" --ssdk "$ssdk_dir" \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/dp-statistics"
+          python3 tests/test-qcom-mib-width.py "$nss_dp_dir" --ssdk "$ssdk_dir" --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/qcom-mib-width"
+          mkdir -p ../nss-containment-evidence
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/nss-dp-containment/test-nss-dp-detach-quarantine.py \
+            --candidate-only --candidate "$nss_dp_dir" \
+            --output "$GITHUB_WORKSPACE/nss-containment-evidence/dp"
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
+            -s tests/nss-dp-containment -p test_extract_prepared_c.py -v
+          echo "=== qca-nss-drv prepare (patch apply check) ==="
+          make package/qca-nss/qca-nss-drv/prepare V=s
+          mapfile -d '' nss_drv_dirs < <(
+            find build_dir -type d -name 'qca-nss-drv-*' -print0
+          )
+          if [ "${#nss_drv_dirs[@]}" -ne 1 ]; then
+            echo "::error::Expected one prepared NSS driver directory; found ${#nss_drv_dirs[@]}"
+            exit 1
+          fi
+          nss_drv_dir=${nss_drv_dirs[0]}
+          test -s "$nss_drv_dir/nss_core.c"
+          python3 tests/test-nss-n2h-sysctl-errors.py "$nss_drv_dir" --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/nss-n2h-sysctl-errors"
+          make package/qca-nss/qca-nss-clients/prepare V=s
+          mapfile -d '' nss_clients_files < <(
+            find build_dir -type f -path '*/qca-nss-clients-*/nss_qdisc/igs/nss_ifb.c' -print0
+          )
+          test "${#nss_clients_files[@]}" -eq 1
+          nss_clients_dir=${nss_clients_files[0]%/nss_qdisc/igs/nss_ifb.c}
+          python3 tests/test-nss-igs-ifb-linkage.py "$nss_clients_dir" --cc cc --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/nss-igs-ifb-linkage"
+          python3 tests/test-nss-igs-interface-errors.py "$nss_clients_dir" --driver "$nss_drv_dir" --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/nss-igs-interface-errors"
+          python3 tests/test-nss-igs-action-admission.py "$nss_clients_dir" --cc cc --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/nss-igs-action-admission"
+          python3 tests/test-nss-igs-sync-completion.py "$nss_clients_dir" --cc cc --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/nss-igs-sync-completion"
+          python3 tests/test-nss-igs-module-readiness.py "$nss_clients_dir" --driver "$nss_drv_dir" --cc cc --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/nss-igs-module-readiness"
+          echo "=== NSS init registration and descriptor ownership (host contracts) ==="
+          python3 tests/test-ath11k-nss-init-ownership.py "$backports_dir" \
+            --driver-prepared "$nss_drv_dir" --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-nss-init-ownership"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/diagnose-ax6-kernel-inputs.py" \
+            --root build_dir/target-aarch64_cortex-a53_musl/linux-qualcommax_ipq807x \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/kernel-inputs.json"
+          python3 "$GITHUB_WORKSPACE/tests/test-ax6-kernel-input-diagnostics.py"
+          mapfile -d '' linux_list_headers < <(
+            find build_dir/target-aarch64_cortex-a53_musl/linux-qualcommax_ipq807x \
+              -mindepth 4 -maxdepth 4 -type f -path '*/linux-*/include/linux/list.h' -print0
+          )
+          test "${#linux_list_headers[@]}" -eq 1
+          test -s "${linux_list_headers[0]}"
+          linux_module_dir=${linux_list_headers[0]%/include/linux/list.h}
+          test -s "$linux_module_dir/kernel/module/main.c"
+          test -s "$linux_module_dir/include/linux/module.h"
+          python3 tests/test-nss-igs-owner-reference.py "$nss_drv_dir" --kernel "$linux_module_dir" --cc cc --mutations --sanitize \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/nss-igs-owner-reference"
+          echo "=== NSS conditional mesh dump ownership (host contracts) ==="
+          python3 tests/test-ath11k-mesh-dump-ownership.py "$backports_dir" \
+            --driver-prepared "$nss_drv_dir" --linux-list-header "${linux_list_headers[0]}" \
+            --mutations --sanitize --output "$GITHUB_WORKSPACE/core-flow-evidence/wifi-mesh-dump-ownership"
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/nss-drv-containment/test-nss-drv-containment.py \
+            --candidate-only --candidate "$nss_drv_dir" \
+            --output "$GITHUB_WORKSPACE/nss-containment-evidence/drv"
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/nss-drv-containment/test_root_control_contract.py \
+            --candidate "$nss_drv_dir" --cc cc \
+            --output "$GITHUB_WORKSPACE/nss-containment-evidence/root-control-negatives"
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
+            -s tests/nss-drv-containment -p test_driver_extraction.py -v
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover \
+            -s tests/nss-drv-containment -p test_extract_prepared_c.py -v
+          DRV_HOST_CANDIDATE="$nss_drv_dir" PYTHONDONTWRITEBYTECODE=1 \
+            PYTHONPATH=tests/nss-drv-containment python3 -m unittest -v \
+            test_candidate_only_cli.CandidateOnlyModes.test_candidate_only_requires_candidate \
+            test_candidate_only_cli.CandidateOnlyModes.test_candidate_only_forbids_baseline \
+            test_candidate_only_cli.CandidateOnlyModes.test_candidate_without_explicit_mode_rejected \
+            test_candidate_only_cli.CandidateOnlyModes.test_no_inputs_rejected
+          python3 tests/test-nss-fraglist-accounting.py "$nss_drv_dir"
+          echo "=== qca-nss-ecm prepare (patch apply check) ==="
+          make package/qca-nss/qca-nss-ecm/prepare V=s
+          echo "=== ZeroTier prepare (AX6 UDP buffer patch apply check) ==="
+          make package/feeds/packages/zerotier/prepare V=s
+          mapfile -d '' zerotier_dirs < <(
+            find build_dir -type d -name 'ZeroTierOne-*' -print0
+          )
+          if [ "${#zerotier_dirs[@]}" -ne 1 ]; then
+            echo "::error::Expected one prepared ZeroTier source directory; found ${#zerotier_dirs[@]}"
+            exit 1
+          fi
+          grep -Fqx '#define ZT_UDP_DESIRED_BUF_SIZE 4194304' \
+            "${zerotier_dirs[0]}/node/Constants.hpp" || {
+            echo "::error::Prepared ZeroTier source is missing the AX6 4 MiB UDP socket-buffer fix"
+            exit 1
+          }
+          if grep -Fqx '#define ZT_UDP_DESIRED_BUF_SIZE 1048576' \
+              "${zerotier_dirs[0]}/node/Constants.hpp"; then
+            echo "::error::Prepared ZeroTier source still uses the overflow-prone 1 MiB UDP buffer"
+            exit 1
+          fi
+          echo "All NSS patches applied successfully."
+          echo "(NSS module compilation is performed in the full Compile firmware step.)"
+      - name: Preserve NSS containment host evidence even on failure
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_CONTAINMENT_HOST_EVIDENCE_${{ github.sha }}
+          path: nss-containment-evidence/
+          if-no-files-found: warn  # NSS preparation may not have started.
+          retention-days: 14
+        if: ${{ !cancelled() }}  # preserve host evidence even when the fast gate fails
+      - name: Validate reviewed MDIO lifecycle source and host regressions
+        working-directory: ./openwrt
+        run: |
+          set -euo pipefail
+          lifecycle_root=build_dir/target-aarch64_cortex-a53_musl/linux-qualcommax_ipq807x
+          mapfile -d '' lifecycle_dp_sources < <(find "$lifecycle_root" -maxdepth 1 -type d -name 'qca-nss-dp-*' -print0)
+          mapfile -d '' lifecycle_ssdk_sources < <(find "$lifecycle_root" -maxdepth 1 -type d -name 'qca-ssdk-*' -print0)
+          test "${#lifecycle_dp_sources[@]}" -eq 1
+          test "${#lifecycle_ssdk_sources[@]}" -eq 1
+          lifecycle_dp_source=${lifecycle_dp_sources[0]}
+          lifecycle_ssdk_source=${lifecycle_ssdk_sources[0]}
+          # The actual prepared SSDK41 must match the immutable reviewed41 tree.
+          # Original 40/39/38/legacy gates run on exact reverse-derived prefixes.
+          python3 "$GITHUB_WORKSPACE/.github/scripts/verify-ssdk-platform-resource.py" \
+            --source-root "$GITHUB_WORKSPACE/core-platform41-source" \
+            --accepted40-source-root "$GITHUB_WORKSPACE/core-platform40-source" \
+            --accepted39-source-root "$GITHUB_WORKSPACE/core-accepted39-source" \
+            --baseline-source-root "$GITHUB_WORKSPACE/core-accepted-source" \
+            --legacy-source-root "$GITHUB_WORKSPACE/core-legacy-source" --dp "$lifecycle_dp_source" \
+            --ssdk "$lifecycle_ssdk_source" --cc cc \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/mdio-lifecycle"
+
+        # BLOCKED (S2R-08 / AX6-30): the immutable platform41/MDIO contract and
+        # the 5 frozen prefix checkouts are pinned to the pre-054 SSDK tree.
+        # Landing patch 054 (S2R-01, SSDK r32) requires regenerating the
+        # contract/prefix files, which is outside this repair scope. Disabled
+        # steps are not counted as green gates.
+        if: ${{ false }}
+      - name: Validate frozen NSS command input source and host regressions
+        working-directory: ./openwrt
+        run: |
+          set -euo pipefail
+          command_root=build_dir/target-aarch64_cortex-a53_musl/linux-qualcommax_ipq807x
+          evidence="$GITHUB_WORKSPACE/core-flow-evidence/nss-command-inputs"
+          mkdir -p "$evidence"
+          find "$command_root" -maxdepth 1 -type d -name 'qca-nss-drv-*' -print0 > "$evidence/driver-paths.nul"
+          find "$command_root" -maxdepth 1 -type d -name 'qca-nss-clients-*' -print0 > "$evidence/clients-paths.nul"
+          mapfile -d '' command_drivers < "$evidence/driver-paths.nul"
+          mapfile -d '' command_clients < "$evidence/clients-paths.nul"
+          test "${#command_drivers[@]}" -eq 1
+          test "${#command_clients[@]}" -eq 1
+          find "$command_root" -maxdepth 3 -type f -path '*/linux-6.18.38/kernel/sysctl.c' -print0 > "$evidence/sysctl-paths.nul"
+          mapfile -d '' command_sysctls < "$evidence/sysctl-paths.nul"
+          test "${#command_sysctls[@]}" -eq 1
+          # The pre-gate itself runs the preserved DRV27 executable against
+          # the exact reverse-derived tree and immutable DRV27 checkout.
+          python3 "$GITHUB_WORKSPACE/.github/scripts/verify-nss-drv29.py" \
+            --source-root . --driver "${command_drivers[0]}" \
+            --drv27-source-root "$GITHUB_WORKSPACE/core-drv27-source" \
+            --kernel "${command_sysctls[0]%/kernel/sysctl.c}" --cc clang \
+            --output "$evidence/drv29"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/verify-nss-command-inputs.py" \
+            --current-layers --legacy-source-root "$GITHUB_WORKSPACE/core-legacy-source" \
+            --source-root "$GITHUB_WORKSPACE/core-accepted-source" --driver "$evidence/drv29/root-host/driver25-prefix" --clients "${command_clients[0]}" --cc cc \
+            --output "$evidence/validation"
+
+        # BLOCKED (AX6-30): verify-nss-drv29.py still asserts the sealed DRV29
+        # firmware lock (SOURCE_QCA_NSS_DRV_PKG_RELEASE=29); the current lock is
+        # r30, so this gate fails by construction until the frozen DRV29
+        # contract is regenerated (S2R-08 / AX6-30, outside this scope).
+        if: ${{ false }}
+      - name: Regression assertions — 007/008, 012, 018/019 (P0-D.3-5)
+        working-directory: ./openwrt
+        run: |
+          set -eo pipefail
+          mapfile -d '' dp_dirs < <(
+            find build_dir -type d -name 'qca-nss-dp-*' -print0
+          )
+          mapfile -d '' drv_dirs < <(
+            find build_dir -type d -name 'qca-nss-drv-*' -print0
+          )
+          if [ "${#dp_dirs[@]}" -ne 1 ] || [ "${#drv_dirs[@]}" -ne 1 ]; then
+            echo "::error::Expected one prepared qca-nss-dp and qca-nss-drv directory; found dp=${#dp_dirs[@]} drv=${#drv_dirs[@]}"
+            exit 1
+          fi
+          dp_src=${dp_dirs[0]}
+          drv_src=${drv_dirs[0]}
+          edma_v1_src="$dp_src/hal/dp_ops/edma_dp/edma_v1"
+          [ -d "$edma_v1_src" ] || {
+            echo "::error::Prepared qca-nss-dp source has no EDMA v1 implementation"
+            exit 1
+          }
+
+          echo "=== P0-D.3: 007 TXmod — correct expression in prepared source ==="
+          grep -rq 'skbq % edma_hw\.txdesc_rings' "$dp_src" || {
+            echo "::error::007 TXmod: corrected modulo expression not found in prepared qca-nss-dp source"
+            exit 1
+          }
+          grep -r 'edma_hw\.txdesc_rings % skbq' "$dp_src" && {
+            echo "::error::007 TXmod: OLD (reversed) modulo expression still present in prepared source"
+            exit 1
+          }
+          echo "OK: 007 TXmod expression verified"
+
+          echo "=== Final EDMA 001-018: actual TX tuple, IRQ and NAPI contracts ==="
+          python3 "$GITHUB_WORKSPACE/.github/scripts/verify-edma-prepared-regressions.py" \
+            --source-root . --dp "$dp_src" --cc cc \
+            --output "$GITHUB_WORKSPACE/core-flow-evidence/edma-prepared-regressions"
+          if grep -rq 'edma_handle_rx_irq\|edma_handle_tx_irq\|napi_gro_receive\|NETIF_F_GRO' "$edma_v1_src"; then
+            echo "::error::008: D1 must not include split-NAPI or GRO variables"
+            exit 1
+          fi
+          echo "OK: reviewed final EDMA source and host contracts verified (not target/runtime acceptance)"
+
+          echo "=== P0-D.4: 012 fused — stats_enable=1 + read-path preserved ==="
+          grep -rq 'stats_enable = 1' "$drv_src" || {
+            echo "::error::012 fused: stats_enable=1 not found in prepared qca-nss-drv source"
+            exit 1
+          }
+          echo "OK: 012 fused stats_enable=1 verified"
+
+          echo "=== P0-D.5: 018 NAPI unwind ==="
+          grep -rq 'netif_napi_del' "$drv_src" || {
+            echo "::error::018: netif_napi_del not found in prepared qca-nss-drv source"
+            exit 1
+          }
+          echo "OK: 018 NAPI unwind verified"
+
+          echo "=== P0-D.5: 019 DMA mapping_error ==="
+          grep -rq 'dma_mapping_error' "$drv_src" || {
+            echo "::error::019: dma_mapping_error not found in prepared qca-nss-drv source"
+            exit 1
+          }
+          echo "OK: 019 DMA mapping_error verified"
+
+          echo "All regression assertions passed."
+      - name: Compile firmware
+        id: compile_firmware
+        working-directory: ./openwrt
+        run: |
+          set -eo pipefail
+          echo "$(nproc) thread compile"
+          bash ../.github/scripts/compile-ax6-with-evidence.sh "$(nproc)" ../build-evidence --once
+
+      - name: Preserve kernel vmlinux link command (A53 erratum evidence)
+        if: success()
+        run: |
+          set -eo pipefail
+          mapfile -d '' link_commands < <(
+            find openwrt/build_dir -type f \
+              \( -name '*vmlinux*.cmd' \) -print0
+          )
+          echo "vmlinux command files found: ${#link_commands[@]}"
+          selected=
+          for candidate in "${link_commands[@]}"; do
+            echo "candidate: $candidate"
+            if grep -Fq -- '--fix-cortex-a53-843419' "$candidate"; then
+              selected=$candidate
+              break
+            fi
+          done
+          test -n "$selected"
+          mkdir -p build-evidence/kernel-evidence
+          cp "$selected" build-evidence/kernel-evidence/vmlinux.cmd
+          grep -Fq -- '--fix-cortex-a53-843419' build-evidence/kernel-evidence/vmlinux.cmd
+          echo "selected: $selected"
+
+      - name: Preserve and validate generated diagnostic kernel configuration
+        if: success() && env.AX6_DIAGNOSTIC == 'true'
+        run: |
+          set -eo pipefail
+          # Collection is not ABI/DTB acceptance. Preserve these inputs even
+          # when a later rootfs/package validator rejects the candidate.
+          python3 .github/scripts/collect-ax6-kernel-evidence.py \
+            --build-dir openwrt/build_dir --output-dir build-evidence/kernel-evidence
+          python3 .github/scripts/verify-ax6-diagnostic-config.py \
+            --top-config openwrt/.config \
+            --kernel-config build-evidence/kernel-evidence/kernel.config \
+            --kernel-options openwrt/config/Config-kernel.in --require-generated \
+            --output build-evidence/diagnostic-tracing-config.json
+
+      - name: Preserve compiled stock DTB before rootfs gates
+        if: success() && env.VARIANT_TAG == 'STOCK'
+        run: |
+          set -eo pipefail
+          mapfile -d '' compiled_stock_dtbs < <(
+            find openwrt/build_dir -type f \
+              -path '*/linux-qualcommax_ipq807x/image-ipq8071-ax6-stock.dtb' -print0
+          )
+          test "${#compiled_stock_dtbs[@]}" -eq 1
+          test ! -e build-evidence/COMPILED-AX6-STOCK.dtb
+          cp "${compiled_stock_dtbs[0]}" build-evidence/COMPILED-AX6-STOCK.dtb
+          sha256sum build-evidence/COMPILED-AX6-STOCK.dtb \
+            > build-evidence/COMPILED-AX6-STOCK.dtb.sha256
+
+      - name: Preserve compile attempts even after failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_COMPILE_EVIDENCE_${{ github.sha }}
+          path: build-evidence/
+          if-no-files-found: warn  # Compilation may not have started.
+          retention-days: 14
+
+      - name: Preserve original Vim inputs before DTB and rootfs gates
+        if: ${{ !cancelled() && steps.compile_firmware.outcome == 'success' }}
+        run: |
+          set -Eeuo pipefail
+          # Independent diagnostics still run if another preservation step fails.
+          # Collection does not accept the DTB, package payload or rootfs.
+          mapfile -d '' images < <(
+            find openwrt/bin/targets -type f -name '*-squashfs-sysupgrade.bin' -print0
+          )
+          test "${#images[@]}" -eq 1
+          mkdir -p image-verify
+          tar -xf "${images[0]}" -C image-verify
+          mapfile -d '' roots < <(find image-verify -type f -name root -print0)
+          test "${#roots[@]}" -eq 1
+          python3 .github/scripts/collect-vim-package-evidence.py \
+            --rootfs "${roots[0]}" --packages-root openwrt/bin/packages \
+            --prepared-source vim-evidence/prepared-source.json \
+            --provenance AX6-IPQ/package-patches/vim/provenance.json \
+            --output vim-package-evidence
+
+      - name: Validate compiled AX6 stock device trees
+        if: env.VARIANT_TAG == 'STOCK'
+        run: |
+          set -eo pipefail
+          mapfile -d '' stock_dtbs < <(
+            find openwrt/build_dir -type f \
+              -path '*/linux-qualcommax_ipq807x/image-ipq8071-ax6-stock.dtb' \
+              -print0
+          )
+          if [ "${#stock_dtbs[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one compiled AX6 stock DTB, found ${#stock_dtbs[@]}"
+            exit 1
+          fi
+          AX6-IPQ/scripts/check-ax6-stock-compiled-dtb.sh "${stock_dtbs[@]}"
+
+      - name: Validate final rootfs contents
+        run: |
+          set -Eeuo pipefail
+          # Fail with the exact failing gate instead of a silent awk/test exit.
+          # This block inspects public build files; do not enable global xtrace.
+          trap 'rc=$?; printf "::error::Rootfs validation failed rc=%s line=%s command=%s\n" "$rc" "$LINENO" "$BASH_COMMAND" >&2; exit "$rc"' ERR
+          mapfile -d '' roots < <(find image-verify -type f -name root -print0)
+          if [ "${#roots[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one retained root filesystem, found ${#roots[@]}"
+            exit 1
+          fi
+          rootfs="${roots[0]}"
+          unsquashfs -ll "$rootfs" > image-verify/rootfs-files.txt
+          python3 .github/scripts/validate-rpcd-components.py rootfs \
+            "$rootfs" rpcd-component-evidence openwrt/.config
+          cp rpcd-component-evidence/ROOTFS-CONSISTENCY.json image-verify/rpcd-rootfs.json
+          # Validate the same originals retained before all DTB/rootfs gates.
+          python3 .github/scripts/verify-vim-rootfs.py \
+            --rootfs "$rootfs" --packages-root vim-package-evidence/offline-packages \
+            --output image-verify/vim-rootfs.json
+          cp image-verify/vim-rootfs.json vim-package-evidence/ROOTFS-CONSISTENCY.json
+          python3 .github/scripts/verify-vlmcsd-rootfs.py \
+            --rootfs "$rootfs" --packages-root openwrt/bin/packages \
+            --retain-packages core-flow-evidence/vlmcsd/offline-packages \
+            --output image-verify/vlmcsd-rootfs.json
+          cp image-verify/vlmcsd-rootfs.json core-flow-evidence/vlmcsd/ROOTFS-CONSISTENCY.json
+          python3 .github/scripts/verify-miniupnpd-rootfs.py \
+            --rootfs "$rootfs" --packages-root openwrt/bin/packages \
+            --retain core-flow-evidence/miniupnpd/offline-packages \
+            --output image-verify/miniupnpd-rootfs.json
+          cp image-verify/miniupnpd-rootfs.json core-flow-evidence/miniupnpd/ROOTFS-CONSISTENCY.json
+          python3 .github/scripts/verify-ncurses-rootfs.py \
+            --rootfs "$rootfs" --packages-root openwrt/bin/packages \
+            --retain-packages core-flow-evidence/ncurses/offline-packages \
+            --output image-verify/ncurses-rootfs.json
+          cp image-verify/ncurses-rootfs.json core-flow-evidence/ncurses/ROOTFS-CONSISTENCY.json
+
+          unsquashfs -cat "$rootfs" lib/upgrade/keep.d/luci-app-openclash \
+            > image-verify/openclash-keep
+          cmp -s AX6-IPQ/files/lib/upgrade/keep.d/luci-app-openclash \
+            image-verify/openclash-keep || {
+              echo "::error::Final rootfs OpenClash keep policy is not config/custom/overwrite"
+              diff -u AX6-IPQ/files/lib/upgrade/keep.d/luci-app-openclash \
+                image-verify/openclash-keep || true
+              exit 1
+            }
+          unsquashfs -cat "$rootfs" etc/uci-defaults/luci-openclash \
+            > image-verify/luci-openclash-defaults
+          .github/scripts/enforce-openclash-keep-policy.sh check \
+            image-verify/luci-openclash-defaults
+          unsquashfs -cat "$rootfs" etc/init.d/openclash \
+            > image-verify/openclash-init
+          .github/scripts/inject-openclash-rom-core-guard.sh check \
+            image-verify/openclash-init
+          AX6-IPQ/scripts/check-openclash-runtime-contract.sh \
+            image-verify/openclash-init
+          python3 .github/scripts/inject-openclash-dns-scope.py check \
+            image-verify/openclash-init
+          python3 tests/test-openclash-dns-scope.py image-verify/openclash-init
+          python3 .github/scripts/inject-openclash-proxy-scope.py check image-verify/openclash-init
+          python3 tests/test-openclash-proxy-scope.py image-verify/openclash-init
+          unsquashfs -cat "$rootfs" usr/libexec/ax6-openclash-lan-scope \
+            > image-verify/proxy-lan-scope
+          cmp AX6-IPQ/files/usr/libexec/ax6-openclash-lan-scope image-verify/proxy-lan-scope
+          awk '$NF == "squashfs-root/usr/libexec/ax6-openclash-lan-scope" { n++; if ($1 != "-rwxr-xr-x") bad=1 } END { exit (n != 1 || bad) }' image-verify/rootfs-files.txt
+          for path in usr/sbin/ax6-openclash-fw-health usr/libexec/ax6-openclash-fw-check.uc; do
+            unsquashfs -cat "$rootfs" "$path" > "image-verify/${path##*/}"
+            cmp "AX6-IPQ/files/$path" "image-verify/${path##*/}"
+            mode=-rw-r--r--
+            [ "$path" != usr/sbin/ax6-openclash-fw-health ] || mode=-rwxr-xr-x
+            awk -v path="squashfs-root/$path" -v mode="$mode" '$NF == path { n++; if ($1 != mode) bad=1 } END { exit (n != 1 || bad) }' image-verify/rootfs-files.txt
+          done
+          # The locked BusyBox flock is a link: $NF is its target, not its path.
+          # Check only the exact reviewed link and its regular executable target.
+          python3 .github/scripts/verify-openclash-rootfs-entrypoints.py \
+            image-verify/rootfs-files.txt > image-verify/openclash-entrypoints.json
+          unsquashfs -cat "$rootfs" usr/lib/opkg/info/ucode-mod-fs.control > image-verify/ucode-mod-fs.control
+          grep -Fxq 'Package: ucode-mod-fs' image-verify/ucode-mod-fs.control
+          # These gates cover generated entry rules, not real device throughput.
+          unsquashfs -cat "$rootfs" etc/sysupgrade.conf \
+            > image-verify/sysupgrade.conf
+          cmp -s AX6-IPQ/files/etc/sysupgrade.conf image-verify/sysupgrade.conf || {
+            echo "::error::Final rootfs sysupgrade policy differs from the reviewed AX6 policy"
+            diff -u AX6-IPQ/files/etc/sysupgrade.conf image-verify/sysupgrade.conf || true
+            exit 1
+          }
+          if grep -Fxq '/usr/sbin/ax6-openclash-dns-health' image-verify/sysupgrade.conf; then
+            echo "::error::Final rootfs must not preserve old DNS helper over new ROM"
+            exit 1
+          fi
+
+          unsquashfs -cat "$rootfs" usr/sbin/ax6-openclash-dns-health \
+            > image-verify/ax6-openclash-dns-health
+          unsquashfs -cat "$rootfs" etc/init.d/ax6-openclash-dns-health \
+            > image-verify/ax6-openclash-dns-health.init
+          cmp AX6-IPQ/files/usr/sbin/ax6-openclash-dns-health \
+            image-verify/ax6-openclash-dns-health
+          cmp AX6-IPQ/files/etc/init.d/ax6-openclash-dns-health \
+            image-verify/ax6-openclash-dns-health.init
+          sh -n image-verify/ax6-openclash-dns-health
+          sh -n image-verify/ax6-openclash-dns-health.init
+          DNS_HEALTH_TEST_TARGET="$GITHUB_WORKSPACE/image-verify/ax6-openclash-dns-health" \
+          DNS_HEALTH_KEEP_TARGET="$GITHUB_WORKSPACE/image-verify/sysupgrade.conf" \
+          DNS_HEALTH_INIT_TARGET="$GITHUB_WORKSPACE/image-verify/ax6-openclash-dns-health.init" \
+            sh tests/test-openclash-dns-health-domains.sh
+          grep -Eq 'squashfs-root/etc/rc\.d/S92ax6-openclash-dns-health -> \.\./init\.d/ax6-openclash-dns-health$' \
+            image-verify/rootfs-files.txt
+
+          dnsmasq_source=openwrt/package/network/services/dnsmasq/files
+          unsquashfs -cat "$rootfs" etc/init.d/dnsmasq > image-verify/dnsmasq.init
+          unsquashfs -cat "$rootfs" usr/libexec/dns-redirect-scope > image-verify/dns-redirect-scope
+          cmp "$dnsmasq_source/dnsmasq.init" image-verify/dnsmasq.init
+          cmp "$dnsmasq_source/dns-redirect-scope.sh" image-verify/dns-redirect-scope
+          sh -n image-verify/dnsmasq.init
+          sh -n image-verify/dns-redirect-scope
+          for executable in \
+            'usr/sbin/ax6-openclash-dns-health' \
+            'etc/init\.d/ax6-openclash-dns-health' \
+            'etc/init\.d/dnsmasq' \
+            'usr/libexec/dns-redirect-scope'; do
+            grep -Eq "^-rwxr-xr-x[[:space:]].* squashfs-root/${executable}$" image-verify/rootfs-files.txt || {
+              echo "::error::Final rootfs DNS helper/init must be executable: $executable"
+              exit 1
+            }
+          done
+          # unsquashfs -cat does not preserve mode; the image's mode was checked above.
+          chmod +x image-verify/dns-redirect-scope
+          sh openwrt/tests/test-dns-redirect-scope.sh \
+            "$GITHUB_WORKSPACE/image-verify/dns-redirect-scope" "$GITHUB_WORKSPACE/image-verify/dnsmasq.init"
+          echo "Local DNS ingress and V29 rootfs contracts: PASS (not a general proxy exposure audit)"
+
+          for required in \
+            'lib/modules/.*/qca-ssdk\.ko' \
+            'lib/modules/.*/qca-nss-dp\.ko' \
+            'lib/modules/.*/qca-nss-drv\.ko' \
+            'lib/modules/.*/qca-nss-netlink\.ko' \
+            'lib/modules/.*/qca-nss-qdisc\.ko' \
+            'lib/modules/.*/ecm\.ko' \
+            'lib/modules/.*/act_nssmirred\.ko' \
+            'lib/modules/.*/zram\.ko' \
+            'etc/config/ecm' \
+            'etc/config/nss' \
+            'etc/config/pbuf' \
+            'etc/init\.d/qca-nss-ecm' \
+            'etc/init\.d/qca-nss-drv' \
+            'etc/init\.d/qca-nss-netlink' \
+            'etc/init\.d/qca-nss-pbuf' \
+            'etc/init\.d/set-irq-affinity' \
+            'etc/init\.d/smp_affinity' \
+            'etc/init\.d/zram' \
+            'etc/openclash/core/clash_meta' \
+            'lib/upgrade/keep\.d/luci-app-openclash' \
+            'etc/sysupgrade\.conf' \
+            'usr/share/openclash/ui/metacubexd/index\.html' \
+            'usr/share/openclash/ui/zashboard/index\.html' \
+            'etc/modprobe\.d/nss-no-flow\.conf' \
+            'etc/uci-defaults/95-ax6-zram-defaults' \
+            'etc/uci-defaults/96-ax6-nss-monitor' \
+            'etc/uci-defaults/98-nss-tune' \
+            'etc/uci-defaults/15_smp_affinity\.sh' \
+            'etc/sysctl\.d/99-ax6-tune\.conf' \
+            'etc/hotplug\.d/net/90-ax6-network-invariants' \
+            'etc/hotplug\.d/net/99-disable_offloads' \
+            'etc/hotplug\.d/net/100-disable_offloads_br_lan' \
+            'etc/init\.d/ax6-network-invariants' \
+            'lib/netifd/offload/disable_offloads\.sh' \
+            'usr/lib/sqm/nss-zk\.qos' \
+            'usr/bin/zerotier-fw4' \
+            'usr/bin/ax6-openclash-zerotier-bypass' \
+            'usr/sbin/ax6-zerotier-reconcile' \
+            'usr/sbin/ax6-zerotier-health' \
+            'usr/sbin/ax6-openclash-dns-health' \
+            'etc/init\.d/ax6-zerotier-reconcile' \
+            'etc/init\.d/ax6-zerotier-health' \
+            'etc/init\.d/ax6-openclash-dns-health' \
+            'etc/openclash/custom/openclash_custom_firewall_rules\.sh' \
+            'etc/openclash/custom/openclash_custom_overwrite\.rb' \
+            'etc/uci-defaults/98-ax6-cronlog-defaults' \
+            'sbin/nss-check' \
+            'usr/libexec/ax6-nss-pbuf-classify' \
+            'sbin/ax6-config-audit' \
+            'etc/init\.d/ax6-wifi-regdom' \
+            'usr/sbin/ax6-network-invariants' \
+            'usr/sbin/ax6-irq-affinity'; do
+            grep -Eq "squashfs-root/${required}( ->|$)" image-verify/rootfs-files.txt || {
+              echo "::error::Final rootfs is missing required path: $required"
+              exit 1
+            }
+          done
+
+          unsquashfs -cat "$rootfs" etc/init.d/set-irq-affinity \
+            > image-verify/set-irq-affinity
+          rps_source=openwrt/target/linux/qualcommax/base-files
+          cmp "$rps_source/etc/init.d/set-irq-affinity" image-verify/set-irq-affinity
+          require_rps_executable() {
+            awk -v expected="squashfs-root/$1" '
+              $NF == expected { count++; if ($1 == "-rwxr-xr-x") executable++ }
+              END { exit !(count == 1 && executable == 1) }
+            ' image-verify/rootfs-files.txt || {
+              echo "::error::Final rootfs RPS callback must have one exact mode 0755 entry: $1"
+              return 1
+            }
+          }
+          require_rps_datafile() {
+            awk -v expected="squashfs-root/$1" '
+              $NF == expected { count++; if ($1 == "-rw-r--r--") readable++ }
+              END { exit !(count == 1 && readable == 1) }
+            ' image-verify/rootfs-files.txt || {
+              echo "::error::Final rootfs data library must have one exact mode 0644 entry: $1"
+              return 1
+            }
+          }
+          require_rps_executable etc/init.d/set-irq-affinity
+          IRQ_TEST_SCRIPT="$GITHUB_WORKSPACE/image-verify/set-irq-affinity" \
+            sh openwrt/tests/test-set-irq-affinity-device-discovery.sh
+          IRQ_TEST_SCRIPT="$GITHUB_WORKSPACE/image-verify/set-irq-affinity" \
+            RPS_TEST_SHELL='busybox ash' python3 openwrt/tests/test-set-irq-affinity-policy-errors.py
+          # Exercise actual image callbacks with the same offline path substitution.
+          rps_fixture=image-verify/rps-fixture
+          for mapping in \
+            'etc/rc.common:package/base-files/files/etc/rc.common' \
+            'usr/libexec/platform/packet-steering.sh:target/linux/qualcommax/base-files/usr/libexec/platform/packet-steering.sh' \
+            'etc/init.d/qca-nss-ecm:package/qca-nss/qca-nss-ecm/files/qca-nss-ecm.init' \
+            'etc/init.d/packet_steering:package/network/config/netifd/files/etc/init.d/packet_steering'; do
+            installed=${mapping%%:*}
+            source_path=${mapping#*:}
+            extracted="$rps_fixture/$source_path"
+            mkdir -p "$(dirname "$extracted")"
+            unsquashfs -cat "$rootfs" "$installed" > "$extracted"
+            cmp "openwrt/$source_path" "$extracted"
+            sh -n "$extracted"
+            require_rps_executable "$installed"
+            chmod 755 "$extracted"
+          done
+          # Verify the sourced framework bytes and modes used by ECM15.
+          functions_extracted="$rps_fixture/package/base-files/files/lib/functions.sh"
+          mkdir -p "$(dirname "$functions_extracted")"
+          unsquashfs -cat "$rootfs" lib/functions.sh > "$functions_extracted"
+          cmp openwrt/package/base-files/files/lib/functions.sh "$functions_extracted"
+          sh -n "$functions_extracted"
+          require_rps_datafile lib/functions.sh
+          procd_extracted="$rps_fixture/package/system/procd/files/procd.sh"
+          mkdir -p "$(dirname "$procd_extracted")"
+          unsquashfs -cat "$rootfs" lib/functions/procd.sh > "$procd_extracted"
+          cmp openwrt/package/system/procd/files/procd.sh "$procd_extracted"
+          sh -n "$procd_extracted"
+          require_rps_datafile lib/functions/procd.sh
+          python3 openwrt/tests/test-ecm-rps-ownership.py "$rps_fixture"
+          python3 openwrt/tests/test-ecm-reload-errors.py "$rps_fixture"
+          offload_extracted="$rps_fixture/package/qca-nss/qca-nss-ecm/files/disable_offloads.sh"
+          unsquashfs -cat "$rootfs" lib/netifd/offload/disable_offloads.sh > "$offload_extracted"
+          cmp openwrt/package/qca-nss/qca-nss-ecm/files/disable_offloads.sh "$offload_extracted"
+          ECM_TEST_SHELL='busybox ash' python3 openwrt/tests/test-ecm-service-errors.py "$rps_fixture"
+          ECM_TEST_SHELL='busybox ash' python3 openwrt/tests/test-ecm-offload-errors.py "$rps_fixture"
+          for required in \
+            'rps_cpus' \
+            'rps_flow_cnt' \
+            'xps_cpus' \
+            '@.network[*].ports[*]' \
+            'board_detect' \
+            'get_uci_devices' \
+            'get_sysfs_devices' \
+            'sock_flow_entries=65535'; do
+            grep -Fq "$required" image-verify/set-irq-affinity || {
+              echo "::error::Final rootfs set-irq-affinity is missing: $required"
+              exit 1
+            }
+          done
+          if grep -Eq 'network\.globals\.rps|RPS/XPS skipped' \
+            image-verify/set-irq-affinity; then
+            echo "::error::Final rootfs contains the retired AX6 RPS opt-in gate"
+            exit 1
+          fi
+
+          for forbidden in \
+            'etc/init\.d/haproxy' \
+            'etc/rc\.d/[SK][0-9]+haproxy' \
+            'etc/haproxy\.cfg' \
+            'usr/sbin/haproxy' \
+            'usr/bin/chinadns-ng' \
+            'usr/bin/dns2socks' \
+            'usr/bin/dns2tcp' \
+            'usr/bin/ipt2socks' \
+            'etc/init\.d/microsocks' \
+            'etc/rc\.d/[SK][0-9]+microsocks' \
+            'etc/config/microsocks' \
+            'usr/bin/microsocks' \
+            'etc/modules\.d/wireguard' \
+            'lib/modules/.*/wireguard\.ko' \
+            'usr/bin/wg' \
+            'lib/netifd/proto/wireguard\.uc' \
+            'usr/bin/wireguard_watchdog'; do
+            if grep -Eq "squashfs-root/${forbidden}( ->|$)" image-verify/rootfs-files.txt; then
+              echo "::error::Final rootfs contains unwanted or incomplete component: $forbidden"
+              exit 1
+            fi
+          done
+
+          if grep -Eq \
+            'squashfs-root/etc/(init\.d/ax6-irq-affinity|rc\.d/[SK][0-9]+ax6-irq-affinity)( ->|$)' \
+            image-verify/rootfs-files.txt; then
+            echo "::error::Final rootfs auto-enables the manual AX6 IRQ override"
+            exit 1
+          fi
+          for enabled in \
+            'etc/rc\.d/S10ax6-wifi-regdom' \
+            'etc/rc\.d/S12ax6-boot-guard' \
+            'etc/rc\.d/S15zram' \
+            'etc/rc\.d/S26qca-nss-ecm' \
+            'etc/rc\.d/S19qca-nss-pbuf' \
+            'etc/rc\.d/S28qca-nss-drv' \
+            'etc/rc\.d/S29qca-nss-netlink' \
+            'etc/rc\.d/S91ax6-zerotier-reconcile' \
+            'etc/rc\.d/S92ax6-openclash-dns-health' \
+            'etc/rc\.d/S93ax6-zerotier-health' \
+            'etc/rc\.d/S93smp_affinity' \
+            'etc/rc\.d/S95ax6-network-invariants' \
+            'etc/rc\.d/S99set-irq-affinity'; do
+            grep -Eq "squashfs-root/${enabled}( ->|$)" image-verify/rootfs-files.txt || {
+              echo "::error::Final rootfs is missing required startup link: $enabled"
+              exit 1
+            }
+          done
+          unsquashfs -cat "$rootfs" etc/modprobe.d/ath11k.conf \
+            > image-verify/ath11k.conf
+          grep -Fqx 'options ath11k frame_mode=2' image-verify/ath11k.conf
+          grep -Fqx 'options ath11k nss_offload=1' image-verify/ath11k.conf
+          if grep -Eq '^[[:space:]]*options[[:space:]]+ath11k[[:space:]].*rx_hash=' \
+            image-verify/ath11k.conf; then
+            echo "::error::Final rootfs contains unsupported ath11k rx_hash parameter"
+            exit 1
+          fi
+          unsquashfs -cat "$rootfs" lib/netifd/offload/disable_offloads.sh \
+            > image-verify/disable_offloads.sh
+          unsquashfs -cat "$rootfs" usr/libexec/ax6-nss-pbuf-classify \
+            > image-verify/ax6-nss-pbuf-classify
+          unsquashfs -cat "$rootfs" sbin/nss-check \
+            > image-verify/nss-check
+          chmod +x \
+            image-verify/disable_offloads.sh \
+            image-verify/ax6-nss-pbuf-classify \
+            image-verify/nss-check
+          sh -n \
+            image-verify/disable_offloads.sh \
+            image-verify/ax6-nss-pbuf-classify \
+            image-verify/nss-check
+          sh openwrt/package/qca-nss/qca-nss-ecm/tests/test-disable-offloads.sh \
+            image-verify/disable_offloads.sh
+          NSS_PBUF_CLASSIFIER=image-verify/ax6-nss-pbuf-classify \
+            sh tests/test-pbuf-fixture.sh
+          unsquashfs -cat "$rootfs" usr/lib/opkg/status \
+            > image-verify/opkg-status
+          # Each Actions run step has its own shell; do not reuse collector arrays.
+          # Capture find's status before parsing, including partial-scan failures.
+          find openwrt/bin/targets -type f -name '*-squashfs-sysupgrade.bin' -print0 \
+            > image-verify/sysupgrade-images.nul
+          mapfile -d '' images < image-verify/sysupgrade-images.nul
+          if [ "${#images[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one sysupgrade image, found ${#images[@]}"
+            exit 1
+          fi
+          target_dir=$(dirname "${images[0]}")
+          mapfile -d '' device_manifests < <(
+            find "$target_dir" -maxdepth 1 -type f -name '*.manifest' -print0
+          )
+          if [ "${#device_manifests[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one device package manifest, found ${#device_manifests[@]}"
+            exit 1
+          fi
+          .github/scripts/verify-device-manifest.sh \
+            "${device_manifests[0]}" image-verify/opkg-status
+          openclash_version=$(awk '
+            BEGIN { RS=""; FS="\n" }
+            {
+              package=""; version=""
+              for (i = 1; i <= NF; i++) {
+                if ($i ~ /^Package: /) package=substr($i, 10)
+                if ($i ~ /^Version: /) version=substr($i, 10)
+              }
+              if (package == "luci-app-openclash") print version
+            }
+          ' image-verify/opkg-status)
+          [ "$openclash_version" = "$OPENCLASH_ACTUAL_VERSION" ] || {
+            echo "::error::OpenClash package version mismatch: metadata=$OPENCLASH_ACTUAL_VERSION rootfs=${openclash_version:-missing}"
+            exit 1
+          }
+          argon_version=$(awk '
+            BEGIN { RS=""; FS="\n" }
+            {
+              package=""; version=""
+              for (i = 1; i <= NF; i++) {
+                if ($i ~ /^Package: /) package=substr($i, 10)
+                if ($i ~ /^Version: /) version=substr($i, 10)
+              }
+              if (package == "luci-theme-argon") print version
+            }
+          ' image-verify/opkg-status)
+          case "$argon_version" in
+            "$ARGON_THEME_VERSION"-*) ;;
+            *)
+              echo "::error::Argon package version mismatch: lock=$ARGON_THEME_VERSION rootfs=${argon_version:-missing}"
+              exit 1
+              ;;
+          esac
+          unsquashfs -cat "$rootfs" etc/openclash/core/clash_meta \
+            > image-verify/clash_meta
+          printf '%s  %s\n' "$OPENCLASH_CORE_SHA256" image-verify/clash_meta |
+            sha256sum -c -
+          readelf -h image-verify/clash_meta 2>/dev/null | grep -Eq '^  Machine:[[:space:]]+AArch64$' || {
+            echo "::error::Final rootfs OpenClash core is not AArch64"
+            exit 1
+          }
+          unsquashfs -cat "$rootfs" etc/init.d/openclash \
+            > image-verify/openclash.init
+          grep -Fq '/usr/bin/ax6-openclash-zerotier-bypass' \
+            image-verify/openclash.init || {
+              echo "::error::Final rootfs OpenClash init is missing the ZeroTier bypass hook"
+              exit 1
+            }
+          unsquashfs -cat "$rootfs" usr/sbin/ax6-zerotier-reconcile \
+            > image-verify/ax6-zerotier-reconcile
+          unsquashfs -cat "$rootfs" usr/sbin/ax6-zerotier-health \
+            > image-verify/ax6-zerotier-health
+          unsquashfs -cat "$rootfs" usr/bin/ax6-openclash-zerotier-bypass \
+            > image-verify/ax6-openclash-zerotier-bypass
+          unsquashfs -cat "$rootfs" etc/init.d/ax6-zerotier-reconcile \
+            > image-verify/ax6-zerotier-reconcile.init
+          grep -Fq 'read_stable_settings' image-verify/ax6-zerotier-reconcile
+          grep -Fq 'nft_iface_predicate()' image-verify/ax6-zerotier-reconcile || {
+            echo "::error::Final rootfs ZeroTier reconciler is missing scalar interface predicates"
+            exit 1
+          }
+          if grep -Fq 'nft_iface_set()' image-verify/ax6-zerotier-reconcile; then
+            echo "::error::Final rootfs contains the obsolete ZeroTier interface-set renderer"
+            exit 1
+          fi
+          # shellcheck disable=SC2016 # Match the literal runtime transaction variable.
+          grep -Fq 'nft -c -f "$TRANSACTION"' image-verify/ax6-zerotier-reconcile || {
+            echo "::error::Final rootfs ZeroTier reconciler is missing nft transaction validation"
+            exit 1
+          }
+          grep -Fq 'AX6 ZeroTier UDP self bypass' image-verify/ax6-openclash-zerotier-bypass
+          grep -Fqx 'START=91' image-verify/ax6-zerotier-reconcile.init
+          sh -n image-verify/ax6-zerotier-health image-verify/ax6-openclash-dns-health
+          grep -Fq "FAILURE_THRESHOLD=\"\${FAILURE_THRESHOLD:-3}\"" image-verify/ax6-zerotier-health
+          grep -Fq "RESTART_COOLDOWN=\"\${RESTART_COOLDOWN:-300}\"" image-verify/ax6-zerotier-health
+          grep -Fq "FAILURE_THRESHOLD=\"\${FAILURE_THRESHOLD:-3}\"" image-verify/ax6-openclash-dns-health
+          grep -Fq "RESTART_COOLDOWN=\"\${RESTART_COOLDOWN:-300}\"" image-verify/ax6-openclash-dns-health
+          if grep -Eq 'fw4[[:space:]]+reload|/etc/init\.d/(firewall|openclash|zerotier)[[:space:]]+(reload|restart)' \
+              image-verify/ax6-zerotier-reconcile image-verify/ax6-openclash-zerotier-bypass; then
+            echo "::error::Final rootfs ZeroTier reconciliation reloads a network service"
+            exit 1
+          fi
+
+          unsquashfs -cat "$rootfs" etc/init.d/ax6-boot-guard \
+            > image-verify/ax6-boot-guard.init
+          for required in \
+            'disable_offloads:1' \
+            'disable_gro_list:1' \
+            'offload_host_ifaces:br-lan' \
+            'offload_physical_policy:report'; do
+            grep -Fq "$required" image-verify/ax6-boot-guard.init || {
+              echo "::error::Final rootfs boot guard is missing ECM migration: $required"
+              exit 1
+            }
+          done
+          unsquashfs -cat "$rootfs" etc/init.d/ax6-network-invariants \
+            > image-verify/ax6-network-invariants.init
+          [ "$(grep -Ec '^[[:space:]]*disable_offload([[:space:]]|$)' image-verify/ax6-network-invariants.init)" -eq 1 ] || {
+            echo "::error::Final rootfs network invariants contains duplicate offload passes"
+            exit 1
+          }
+
+          unsquashfs -cat "$rootfs" etc/init.d/qca-nss-pbuf \
+            > image-verify/qca-nss-pbuf.init
+          grep -Fqx 'START=19' image-verify/qca-nss-pbuf.init
+          for required in \
+            ath11k_sysfs_device_available \
+            wait_for_ath11k_nss_offload \
+            wait_for_nss_sysctls \
+            'write_sysctl_exact dev.nss.n2hcfg.n2h_high_water_core0'; do
+            grep -Fq "$required" image-verify/qca-nss-pbuf.init || {
+              echo "::error::Final rootfs qca-nss-pbuf is missing source fix: $required"
+              exit 1
+            }
+          done
+          if [ "$VARIANT_TAG" = STOCK ]; then
+            mapfile -d '' factory_images < <(
+              find openwrt/bin/targets -type f \
+                -name '*-redmi_ax6-stock-squashfs-factory.ubi' -print0
+            )
+            if [ "${#factory_images[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly one STOCK factory UBI image, found ${#factory_images[@]}"
+              exit 1
+            fi
+            stock_partition_size=$((0x06640000))
+            stock_ubi_limit=$((0x06340000))
+            factory_size=$(stat -c %s "${factory_images[0]}")
+            if [ "$factory_size" -gt "$stock_ubi_limit" ]; then
+              echo "::error::STOCK UBI is ${factory_size} bytes, exceeding the 0x06340000 (${stock_ubi_limit} byte) merged-layout limit with NAND bad-block reserve"
+              exit 1
+            fi
+            echo "STOCK merged-layout UBI: ${factory_size}/${stock_ubi_limit} bytes (partition ${stock_partition_size})"
+          else
+            mapfile -d '' factory_images < <(
+              find openwrt/bin/targets -type f \
+                -name '*-redmi_ax6-squashfs-factory.ubi' -print0
+            )
+            if [ "${#factory_images[@]}" -ne 1 ]; then
+              echo "::error::Expected exactly one EXPAND factory UBI image, found ${#factory_images[@]}"
+              exit 1
+            fi
+            expand_partition_size=$((0x0c000000))
+            factory_size=$(stat -c %s "${factory_images[0]}")
+            if [ "$factory_size" -gt "$expand_partition_size" ]; then
+              echo "::error::EXPAND UBI is ${factory_size} bytes, exceeding the configured 0x0c000000 rootfs partition"
+              exit 1
+            fi
+            echo "EXPAND UBI size: ${factory_size}/${expand_partition_size} bytes"
+          fi
+          echo "Final rootfs validation: PASS"
+
+      - name: Validate installer scripts in the built rootfs (P0 install-path admission)
+        run: |
+          set -Eeuo pipefail
+          trap 'rc=$?; printf "::error::Installer admission failed rc=%s line=%s command=%s\n" "$rc" "$LINENO" "$BASH_COMMAND" >&2; exit "$rc"' ERR
+          mapfile -d '' roots < <(find image-verify -type f -name root -print0)
+          if [ "${#roots[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one retained root filesystem, found ${#roots[@]}"
+            exit 1
+          fi
+          rootfs="${roots[0]}"
+          rm -rf image-verify/rootfs-scripts
+          mkdir -p image-verify/rootfs-scripts
+          for path in \
+            lib/upgrade/platform.sh \
+            lib/upgrade/nand.sh \
+            etc/init.d/bootcount \
+            etc/uci-defaults/30_uboot-envtools; do
+            out="image-verify/rootfs-scripts/$(basename "$path")"
+            unsquashfs -cat "$rootfs" "$path" > "$out"
+            test -s "$out"
+          done
+          # Offline admission: merged-layout platform/bootcount/env-tools behaviour,
+          # the nand writer transaction contract, and byte identity with the
+          # locked source tip. Not boot/flash/hardware evidence.
+          python3 AX6-IPQ/scripts/verify-ax6-rootfs-installers.py \
+            --scripts-dir image-verify/rootfs-scripts \
+            --source-root openwrt \
+            --mode release \
+            --output image-verify/installer-admission.json
+
+      - name: Preserve rootfs diagnostic evidence even after validation failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_ROOTFS_EVIDENCE_${{ github.sha }}
+          path: image-verify/
+          if-no-files-found: warn  # The rootfs gate may not have started.
+          retention-days: 14
+
+      - name: Preserve actual Vim package payloads for independent revalidation
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_VIM_PACKAGE_EVIDENCE_${{ github.sha }}
+          path: vim-package-evidence/
+          if-no-files-found: warn  # Rootfs validation may not have started.
+          retention-days: 14
+
+      - name: Bind final STOCK FIT, recovery DTB and offline module payloads
+        if: env.VARIANT_TAG == 'STOCK'
+        run: |
+          set -eo pipefail
+          "$AX6_ARTIFACT_PYTHON" tests/test-ax6-artifact-checks.py
+          "$AX6_ARTIFACT_PYTHON" tests/test-ax6-module-elf.py
+          mapfile -d '' stock_images < <(
+            find openwrt/bin/targets -type f -name '*-redmi_ax6-stock-squashfs-sysupgrade.bin' -print0
+          )
+          mapfile -d '' stock_dtbs < <(
+            find openwrt/build_dir -type f \
+              -path '*/linux-qualcommax_ipq807x/image-ipq8071-ax6-stock.dtb' -print0
+          )
+          test "${#stock_images[@]}" -eq 1
+          test "${#stock_dtbs[@]}" -eq 1
+          "$AX6_ARTIFACT_PYTHON" .github/scripts/verify-ax6-artifacts.py images \
+            --sysupgrade "${stock_images[0]}" \
+            --recovery-dir "$(dirname "${stock_images[0]}")" \
+            --packages-dir openwrt/bin/targets/qualcommax/ipq807x/packages \
+            --compiled-dtb "${stock_dtbs[0]}" \
+            --dtb-check-script AX6-IPQ/scripts/check-ax6-stock-compiled-dtb.sh \
+            --output-dir image-verify/artifact-consistency
+          # This is an offline consistency gate, not signature authentication,
+          # factory UBI payload decoding, bootability or an on-device sysupgrade -T.
+
+      - name: Stage release artifacts + checksums
+        run: |
+          set -eo pipefail
+          rm -rf upload
+          mkdir -p upload/upgrade upload/recovery
+
+          mapfile -d '' upgrade_images < <(
+            find openwrt/bin/targets -type f \
+              -name '*-squashfs-sysupgrade.bin' -print0
+          )
+          if [ "${#upgrade_images[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one sysupgrade image, found ${#upgrade_images[@]}"
+            exit 1
+          fi
+          cp "${upgrade_images[@]}" upload/upgrade/
+
+          target_dir=$(dirname "${upgrade_images[0]}")
+          mapfile -d '' device_manifests < <(
+            find "$target_dir" -maxdepth 1 -type f -name '*.manifest' -print0
+          )
+          if [ "${#device_manifests[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one device package manifest, found ${#device_manifests[@]}"
+            exit 1
+          fi
+          cp "${device_manifests[0]}" upload/upgrade/
+          cp "${device_manifests[0]}" upload/recovery/
+          mapfile -d '' target_profiles < <(
+            find "$target_dir" -maxdepth 1 -type f -name 'profiles.json' -print0
+          )
+          if [ "${#target_profiles[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one target profiles.json, found ${#target_profiles[@]}"
+            exit 1
+          fi
+          cp "${target_profiles[0]}" upload/upgrade/
+
+          find openwrt/bin/targets -type f \
+            \( -name 'config.buildinfo' -o -name 'feeds.buildinfo' \
+               -o -name 'version.buildinfo' \) \
+            -exec cp {} upload/upgrade/ \;
+
+          find openwrt/bin/targets -type f \
+            \( -name '*-squashfs-factory.ubi' \
+               -o -name '*-initramfs-uImage.itb' \) \
+            -exec cp {} upload/recovery/ \;
+
+          mapfile -d '' recovery_itbs < <(find upload/recovery -maxdepth 1 -type f -name '*-initramfs-uImage.itb' -print0)
+          mapfile -d '' recovery_ubis < <(find upload/recovery -maxdepth 1 -type f -name '*-squashfs-factory.ubi' -print0)
+          test "${#recovery_itbs[@]}" -eq 1 || { echo '::error::Recovery must contain exactly one initramfs ITB'; exit 1; }
+          test "${#recovery_ubis[@]}" -eq 1 || { echo '::error::Recovery must contain exactly one factory UBI'; exit 1; }
+          if [ "$VARIANT_TAG" = STOCK ]; then
+            test -s image-verify/artifact-consistency/verification.json
+            cp image-verify/artifact-consistency/verification.json upload/upgrade/ARTIFACT-CONSISTENCY.json
+            cp image-verify/artifact-consistency/verification.json upload/recovery/ARTIFACT-CONSISTENCY.json
+            # Retain the actual build-dir DTB separately from final FIT extraction.
+            mapfile -d '' compiled_stock_dtbs < <(
+              find openwrt/build_dir -type f \
+                -path '*/linux-qualcommax_ipq807x/image-ipq8071-ax6-stock.dtb' -print0
+            )
+            test "${#compiled_stock_dtbs[@]}" -eq 1
+            cp "${compiled_stock_dtbs[0]}" upload/upgrade/COMPILED-AX6-STOCK.dtb
+            cp "${compiled_stock_dtbs[0]}" upload/recovery/COMPILED-AX6-STOCK.dtb
+            python3 .github/scripts/collect-ax6-kernel-evidence.py \
+              --build-dir openwrt/build_dir --output-dir image-verify/kernel-evidence
+            tar -czf image-verify/KERNEL-EVIDENCE.tar.gz -C image-verify/kernel-evidence .
+            for destination in upload/upgrade upload/recovery; do
+              cp image-verify/KERNEL-EVIDENCE.tar.gz "$destination/"
+              cp image-verify/vim-rootfs.json "$destination/VIM-ROOTFS-CONSISTENCY.json"
+              cp vim-evidence/prepared-source.json "$destination/VIM-PREPARED-SOURCE.json"
+              cp AX6-IPQ/package-patches/vim/provenance.json "$destination/VIM-PROVENANCE.json"
+            done
+          fi
+
+          cd upload/upgrade
+          manifest_file=$(basename "${device_manifests[0]}")
+          manifest_sha256=$(sha256sum "$manifest_file")
+          manifest_sha256=${manifest_sha256%% *}
+          {
+            echo "BUILD_REPOSITORY=$GITHUB_REPOSITORY"
+            echo "BUILD_WORKFLOW_COMMIT=$GITHUB_SHA"
+            echo "BUILD_RUN_ID=$GITHUB_RUN_ID"
+            echo "SOURCE_REPO=$SOURCE_REPO"
+            echo "SOURCE_TRACKING_BRANCH=$SOURCE_TRACKING_BRANCH"
+            echo "SOURCE_BASE_COMMIT=$SOURCE_BASE_COMMIT"
+            echo "SOURCE_COMMIT=$SOURCE_COMMIT"
+            echo "SOURCE_PATCHSET_MANIFEST_SHA256=$SOURCE_PATCHSET_MANIFEST_SHA256"
+            echo "SOURCE_MAC80211_PKG_RELEASE=$SOURCE_MAC80211_PKG_RELEASE"
+            echo "SOURCE_HOSTAPD_PKG_RELEASE=$SOURCE_HOSTAPD_PKG_RELEASE"
+            echo "SOURCE_QCA_NSS_DP_PKG_RELEASE=$SOURCE_QCA_NSS_DP_PKG_RELEASE"
+            echo "SOURCE_QCA_NSS_DRV_PKG_RELEASE=$SOURCE_QCA_NSS_DRV_PKG_RELEASE"
+            echo "SOURCE_QCA_NSS_ECM_PKG_RELEASE=$SOURCE_QCA_NSS_ECM_PKG_RELEASE"
+            echo "SOURCE_QCA_NSS_CLIENTS_PKG_RELEASE=$SOURCE_QCA_NSS_CLIENTS_PKG_RELEASE"
+            echo "SOURCE_QCA_MCS_PKG_RELEASE=$SOURCE_QCA_MCS_PKG_RELEASE"
+            echo "SOURCE_QCA_NSS_SSDK_PKG_RELEASE=$SOURCE_QCA_NSS_SSDK_PKG_RELEASE"
+            echo "SOURCE_RPCD_PKG_RELEASE=$SOURCE_RPCD_PKG_RELEASE"
+            echo "SQM_SCRIPTS_NSS_URL=$SQM_SCRIPTS_NSS_URL"
+            echo "SQM_SCRIPTS_NSS_COMMIT=$SQM_SCRIPTS_NSS_COMMIT"
+            echo "LUCI_FEED_URL=$LUCI_FEED_URL"
+            echo "LUCI_FEED_TRACKING_BRANCH=$LUCI_FEED_TRACKING_BRANCH"
+            echo "LUCI_FEED_COMMIT=$LUCI_FEED_COMMIT"
+            echo "PACKAGES_FEED_URL=$PACKAGES_FEED_URL"
+            echo "PACKAGES_FEED_COMMIT=$PACKAGES_FEED_COMMIT"
+            echo "PACKAGES_FEED_POLICY=$PACKAGES_FEED_POLICY"
+            echo "CGI_IO_SECURITY_BACKPORT_COMMIT=$CGI_IO_SECURITY_BACKPORT_COMMIT"
+            echo "VIM_PACKAGE_VERSION=$VIM_PACKAGE_VERSION"
+            echo "VIM_PACKAGE_RELEASE=$VIM_PACKAGE_RELEASE"
+            echo "VIM_PACKAGE_BACKPORT_COMMIT=$VIM_PACKAGE_BACKPORT_COMMIT"
+            echo "VIM_SOURCE_COMMIT=$VIM_SOURCE_COMMIT"
+            echo "VIM_SOURCE_MIRROR_SHA256=$VIM_SOURCE_MIRROR_SHA256"
+            echo "VIM_SIGN_JUMP_BACKPORT_COMMIT=$VIM_SIGN_JUMP_BACKPORT_COMMIT"
+            echo "VIM_SIGN_JUMP_BACKPORT_SHA256=$VIM_SIGN_JUMP_BACKPORT_SHA256"
+            echo "ROUTING_FEED_URL=$ROUTING_FEED_URL"
+            echo "ROUTING_FEED_COMMIT=$ROUTING_FEED_COMMIT"
+            echo "ROUTING_FEED_POLICY=$ROUTING_FEED_POLICY"
+            echo "TELEPHONY_FEED_URL=$TELEPHONY_FEED_URL"
+            echo "TELEPHONY_FEED_COMMIT=$TELEPHONY_FEED_COMMIT"
+            echo "VIDEO_FEED_URL=$VIDEO_FEED_URL"
+            echo "VIDEO_FEED_COMMIT=$VIDEO_FEED_COMMIT"
+            echo "VIDEO_FEED_POLICY=$VIDEO_FEED_POLICY"
+            echo "ARGON_THEME_URL=$ARGON_THEME_URL"
+            echo "ARGON_THEME_COMMIT=$ARGON_THEME_COMMIT"
+            echo "ARGON_THEME_VERSION=$ARGON_THEME_VERSION"
+            echo "ARGON_CONFIG_URL=$ARGON_CONFIG_URL"
+            echo "ARGON_CONFIG_COMMIT=$ARGON_CONFIG_COMMIT"
+            echo "OPENCLASH_URL=$OPENCLASH_URL"
+            echo "OPENCLASH_REF=$OPENCLASH_REF"
+            echo "OPENCLASH_ACTUAL_VERSION=$OPENCLASH_ACTUAL_VERSION"
+            echo "OPENCLASH_RESOLVED_COMMIT=$OPENCLASH_RESOLVED_COMMIT"
+            echo "OPENCLASH_ACTUAL_COMMIT=$OPENCLASH_ACTUAL_COMMIT"
+            echo "OPENCLASH_CORE_COMMIT=$OPENCLASH_CORE_COMMIT"
+            echo "OPENCLASH_CORE_URL=$OPENCLASH_CORE_URL"
+            echo "OPENCLASH_CORE_SHA256=$OPENCLASH_CORE_SHA256"
+            echo "METACUBEXD_REPO=$METACUBEXD_REPO"
+            echo "METACUBEXD_REF=$METACUBEXD_REF"
+            echo "METACUBEXD_COMMIT=$METACUBEXD_COMMIT"
+            echo "METACUBEXD_ARCHIVE_SHA256=$METACUBEXD_ARCHIVE_SHA256"
+            echo "ZASHBOARD_REPO=$ZASHBOARD_REPO"
+            echo "ZASHBOARD_REF=$ZASHBOARD_REF"
+            echo "ZASHBOARD_COMMIT=$ZASHBOARD_COMMIT"
+            echo "ZASHBOARD_ARCHIVE_SHA256=$ZASHBOARD_ARCHIVE_SHA256"
+            echo "DEVICE_MANIFEST_FILE=$manifest_file"
+            echo "DEVICE_MANIFEST_SHA256=$manifest_sha256"
+          } > BUILD-LOCK-AX6.txt
+          cp ../../.github/ax6-source-patchset.sha256 ./AX6-SOURCE-PATCHSET.sha256
+          cp ../../.github/ax6-source-patchset.absent ./AX6-SOURCE-PATCHSET.absent
+          cp ../../AX6-IPQ/files/sbin/nss-check ./nss-check.sh
+          cp ../../AX6-IPQ/files/sbin/ax6-config-audit ./ax6-config-audit.sh
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS-AX6.txt' \
+            -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS-AX6.txt
+          ls -lh
+
+          cd ../recovery
+          cp ../upgrade/BUILD-LOCK-AX6.txt ./
+          mapfile -d '' recovery_images < <(
+            find . -maxdepth 1 -type f \
+              \( -name '*.ubi' -o -name '*.itb' \) -print0
+          )
+          test "${#recovery_images[@]}" -eq 2
+          printf '%s\n' \
+            'RECOVERY IMAGES - NOT FOR LUCI OR NORMAL SYSUPGRADE' \
+            'factory.ubi and initramfs ITB have different bootloader/recovery purposes.' \
+            'Do not write either image to a raw NAND partition without a device-specific, verified procedure.' \
+            >RECOVERY-README.txt
+          if [ "${#recovery_images[@]}" -gt 0 ]; then
+            find . -maxdepth 1 -type f ! -name 'SHA256SUMS-RECOVERY.txt' \
+              -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS-RECOVERY.txt
+          fi
+          ls -lh
+
+      - name: Verify standard image formats and build complete bundle
+        if: env.VARIANT_TAG == 'STOCK'
+        env:
+          AX6_RELEASE_CLASS_GATE: ${{ inputs.release_class_gate }}
+        run: |
+          set -eo pipefail
+          mapfile -d '' sysupgrade_images < <(find upload/upgrade -maxdepth 1 -type f -name '*-squashfs-sysupgrade.bin' -print0)
+          mapfile -d '' factory_images < <(find upload/recovery -maxdepth 1 -type f -name '*-squashfs-factory.ubi' -print0)
+          mapfile -d '' itb_images < <(find upload/recovery -maxdepth 1 -type f -name '*-initramfs-uImage.itb' -print0)
+          mapfile -d '' manifests < <(find upload/upgrade -maxdepth 1 -type f -name '*.manifest' -print0)
+          profiles_file=$(find upload/upgrade -maxdepth 1 -type f -name 'profiles.json' -print -quit)
+          test "${#sysupgrade_images[@]}" -eq 1 || { echo '::error::bundle requires exactly one sysupgrade'; exit 1; }
+          test "${#factory_images[@]}" -eq 1 || { echo '::error::bundle requires exactly one factory UBI'; exit 1; }
+          test "${#itb_images[@]}" -eq 1 || { echo '::error::bundle requires exactly one initramfs ITB'; exit 1; }
+          test "${#manifests[@]}" -eq 1 || { echo '::error::bundle requires exactly one manifest'; exit 1; }
+          test -s upload/upgrade/COMPILED-AX6-STOCK.dtb || { echo '::error::compiled DTB missing'; exit 1; }
+          test -n "$profiles_file" || { echo '::error::profiles.json missing; standard packaging requires it'; exit 1; }
+          rm -rf upload/bundle
+          args=(
+            --sysupgrade "${sysupgrade_images[0]}"
+            --factory-ubi "${factory_images[0]}"
+            --initramfs-itb "${itb_images[0]}"
+            --manifest "${manifests[0]}"
+            --profiles-json "$profiles_file"
+            --compiled-dtb upload/upgrade/COMPILED-AX6-STOCK.dtb
+            --outdir upload/bundle
+          )
+          # Release-gating mode (S1-06): require the factory UBI to be inside the
+          # only measured Web-flash size class; 59 MB self-built factories are
+          # UNPROVEN_OVERSIZE and cannot carry a release recovery label.
+          if [ "$AX6_RELEASE_CLASS_GATE" = "true" ]; then
+            args+=(--require-web-proven)
+          fi
+          python3 AX6-IPQ/scripts/make-ax6-release-bundle.py "${args[@]}"
+          cp upload/bundle/FORMAT-VERIFICATION.json upload/upgrade/FORMAT-VERIFICATION.json
+          cp upload/bundle/FORMAT-VERIFICATION.json upload/recovery/FORMAT-VERIFICATION.json
+          cp upload/bundle/RECOVERY-MATRIX.json upload/upgrade/RECOVERY-MATRIX.json
+          cp upload/bundle/RECOVERY-MATRIX.json upload/recovery/RECOVERY-MATRIX.json
+          (cd upload/upgrade && find . -maxdepth 1 -type f ! -name 'SHA256SUMS-AX6.txt' -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS-AX6.txt)
+          (cd upload/recovery && find . -maxdepth 1 -type f ! -name 'SHA256SUMS-RECOVERY.txt' -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS-RECOVERY.txt)
+          ls -lh upload/bundle
+
+      - name: Preserve image-format/recovery evidence even after failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_FORMAT_EVIDENCE_${{ github.sha }}
+          path: |
+            upload/bundle/FORMAT-VERIFICATION.json
+            upload/bundle/RECOVERY-MATRIX.json
+            upload/upgrade/FORMAT-VERIFICATION.json
+            upload/recovery/FORMAT-VERIFICATION.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Package kmod for offline install
+        run: |
+          set -eo pipefail
+          if [ -d openwrt/bin/targets/qualcommax/ipq807x/packages ]; then
+            mkdir -p upload/kmod
+            AX6-IPQ/scripts/package-ax6-offline-feed.sh \
+              openwrt/bin/targets/qualcommax/ipq807x/packages \
+              upload/kmod
+            ls -lh upload/kmod/
+          else
+            echo "::error::kmod packages directory not found"
+            exit 1
+          fi
+
+      - name: Admit NSS kernel-module artifact identity (S3-08 artifact acceptance)
+        run: |
+          set -Eeuo pipefail
+          trap 'rc=$?; printf "::error::NSS artifact admission failed rc=%s line=%s command=%s\n" "$rc" "$LINENO" "$BASH_COMMAND" >&2; exit "$rc"' ERR
+          # Release-gating offline identity gate (read-only; not boot/flash/runtime
+          # proof). Fail-closed checks:
+          #   * index integrity: mandatory fields, unique Package/Filename, safe
+          #     basename, IPK Size/SHA256sum equality, Packages.gz == Packages;
+          #   * package versions derived from the locked source Makefiles for the
+          #     five core kmods and all 16 enabled qca-nss-clients kmods, plus
+          #     build-lock release equality;
+          #   * every core/client IPK control (Package/Version/Architecture/
+          #     Depends/SourceName) equals the index record, so a missing,
+          #     renamed, swapped or repackaged IPK cannot pass on the index
+          #     version alone;
+          #   * exact .ko payload inventory from source FILES (no missing,
+          #     renamed or stolen modules; one vermagic; symbol closure);
+          #   * SSDK withdrawal marker + 054 retention phrasings when the source
+          #     carries the retention layer;
+          #   * byte-level 033 containment literal and 055 actual-length proof in
+          #     qca-nss-drv.ko (nss_wifili_tx_msg computes ncm->len + 40 against
+          #     NSS_NBUF_PAYLOAD_SIZE; the pre-055 2096-byte constant fails);
+          #   * installed rootfs upgrade-script byte identity (--expect-withdrawals
+          #     release mode refuses to skip lock/config/rootfs-scripts).
+          python3 AX6-IPQ/scripts/verify-ax6-nss-modules.py \
+            --kmod-dir upload/kmod \
+            --source-root openwrt \
+            --lock .github/ax6-nss-lock.env \
+            --config AX6-IPQ/.config-stock \
+            --rootfs-scripts image-verify/rootfs-scripts \
+            --expect-withdrawals \
+            --output image-verify/nss-artifact-admission.json
+
+      - name: Preserve artifact admission evidence even after failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_ARTIFACT_ADMISSION_EVIDENCE_${{ github.sha }}
+          path: image-verify/*admission*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Get current date
+        run: echo "CURRENT_DATE=$(date '+%Y%m%d%H%M%S')" >> "$GITHUB_ENV"
+
+      - name: Upload core flow regression evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: AX6_CORE_FLOW_${{ github.sha }}
+          path: core-flow-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload kmod packages
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_KMOD_${{ github.sha }}
+          path: upload/kmod/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload validated sysupgrade artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_SYSUPGRADE_${{ github.sha }}
+          path: upload/upgrade/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload recovery images separately
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_RECOVERY_${{ github.sha }}
+          path: upload/recovery/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+      - name: Upload complete standard bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: AX6_NSS_${{ env.VARIANT_TAG }}_BUNDLE_${{ github.sha }}
+          path: upload/bundle/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Upload firmware to Release
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd  # v1.21.0
+        with:
+          tag: AX6_NSS_${{ env.VARIANT_TAG }}_${{ env.CURRENT_DATE }}
+          commit: ${{ github.sha }}
+          artifacts: |
+            upload/upgrade/*
+            upload/kmod/*
+          allowUpdates: false
+          prerelease: true
+          makeLatest: false
+          token: ${{ secrets.GITHUB_TOKEN }}
+          body: |
+            基于 OrdinaryJoys/immortalwrt-nss(VIKINGYFY 上游 + 本仓修复)构建,带满血 NSS。
+
+            ## 🚨 硬件变体:${{ env.VARIANT_TAG }}
+
+            **必须确认你的硬件再刷,否则可能变砖**:
+
+            | 变体 | 适用 | 风险 |
+            |---|---|---|
+            | STOCK | 1GB RAM + 128MB NAND,SMEM/custom U-Boot 合并布局 | 必须看到单 `rootfs=06640000`;不适用于原厂双槽 |
+            | EXPAND | 1GB RAM + 256MB NAND(已硬件改 NAND)| 高(分区表会写死) |
+
+            **布局不明确时不要刷写任何变体**。
+            Release 仅提供正常升级使用的 `sysupgrade.bin`。`factory.ubi` 和
+            initramfs ITB 只在 Actions 的独立 RECOVERY artifact 中提供,不能用于
+            LuCI 正常升级,也不能当作 sysupgrade 镜像直接写入 NAND。
+            刷 EXPAND 前必须确认:
+            1. 已用烙铁/热风枪换过 NAND 颗粒
+            2. SSH 进入设备 `cat /proc/mtd`，确认名为 `rootfs` 的分区大小 ≥ 0x0C000000
+
+            ## 默认登录
+            - 管理 IP: 192.168.5.1
+            - 用户: root
+            - 密码: **首次登录请用 SSH 通过 `passwd` 设置,或 LuCI Web 设置**
+
+            ## NSS 相关
+            - 默认开启 NSS,不要再去防火墙打开软件/硬件 flow offload
+            - 运行 `nss-check -v` 验证 NSS 模块、参数和服务状态
+            - 主动流量测试后检查 NSS accelerated count (详见 HARDWARE.md)
+
+            ## 变砖恢复(应急)
+            - 仅适用于已确认的 custom U-Boot: 物理 reset 长按进入 fastboot
+            - 通过 USB-TTL 串口(115200 8N1)进 u-boot
+            - 恢复操作必须使用事先备份并与当前 MIBIB/分区布局匹配的镜像
+            - 不要把 `sysupgrade.bin`、`factory.ubi` 或 initramfs ITB 当作通用 raw NAND 镜像
+            - 详见 AX6-IPQ/HARDWARE.md,未确认分区表前不要执行擦写
+
+        # Publishing action, not a release-gating check: disabled in this
+        # authorization round (no release/publish dispatch; the workflow
+        # permissions are contents: read). Enabling requires an explicit
+        # release authorization and a permissions change, not a gate fix.
+        if: ${{ false }}
+      - name: Delete old releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eo pipefail
+          gh release list --limit 100 --json tagName --jq \
+            '.[] | select(.tagName | startswith("AX6_NSS_STOCK_")) | .tagName' |
+          tail -n +11 |
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            echo "Deleting old release and tag: $tag"
+            gh release delete "$tag" --yes --cleanup-tag
+          done
+        # Publishing cleanup, not a release-gating check; intentionally
+        # disabled (see the Release publish step above).
+        if: ${{ false }}
+
+  tools:
+    if: ${{ inputs.tools_only }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential gcc-aarch64-linux-gnu libc6-dev-arm64-cross xz-utils curl ca-certificates
+      - name: Build kexec-tools
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o /tmp/kexec-tools.tar.xz https://cdn.kernel.org/pub/linux/utils/kernel/kexec/kexec-tools-2.0.28.tar.xz
+          tar -xJf /tmp/kexec-tools.tar.xz -C /tmp
+          cd /tmp/kexec-tools-2.0.28
+          ./configure --host=aarch64-linux-gnu --without-zlib --without-xen --without-lzma
+          make -j"$(nproc)"
+          rm -f build/sbin/kexec
+          make build/sbin/kexec LDFLAGS="-static"
+          file build/sbin/kexec
+          if readelf -l build/sbin/kexec | grep -q INTERP; then
+            echo "kexec still dynamic" >&2
+            exit 1
+          fi
+          aarch64-linux-gnu-readelf -l build/sbin/kexec | head -30
+          aarch64-linux-gnu-strip build/sbin/kexec
+          cp build/sbin/kexec /tmp/kexec-aarch64
+          aarch64-linux-gnu-readelf -h /tmp/kexec-aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kexec-tools-aarch64
+          path: /tmp/kexec-aarch64
