@@ -14,6 +14,15 @@
 
 ### 变更
 
+- B78（P1 残余清理）：
+  * init get_config 末尾发布 effective state（/tmp/ax6-openclash-effective.state）：
+    raw en_mode、YAML/@overwrite 解析后的 fakeip_range/6、fake_ip_range6_enable 等；
+    fw-health 优先读取 state，缺失回退旧解析；state hash 纳入 probe fingerprint。
+  * fw-check 增加 rule priority 检查（TUN/IPv6=1888；IPv4 non-tun<32766；错 priority 可修1）。
+  * TUN 单条错误 default route 判可修1（helper replace 可修；多条/linkdown仍2）。
+  * IPv6 canonicalization：大小写/展开/裸地址 /128；canonical 比较。
+  * tests：state override/fake6 disable、priority、canonical、single wrong route、fakeip6 not:null；
+    guard 测试补 get_config 锚点/state 执行；runtime-contract pin state publisher。
 - B77: 复审后残余 P3 清理：
   * fw-health get() 采用与 init 一致的 @overwrite[0]→config 优先级，并处理 fakeip_range=0 /
     fakeip_range6=0 的 YAML 回退（fakeip-range/fakeip-range6），对齐 effective 配置。

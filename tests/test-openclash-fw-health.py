@@ -192,13 +192,15 @@ class Validator(unittest.TestCase):
 
     def test_policy_mutations(self):
         for family in (4, 6):
-            for mutation in ('absent', 'duplicate', 'table', 'mask', 'source', 'not', 'route', 'route-duplicate', 'route-extra'):
+            for mutation in ('absent', 'duplicate', 'priority', 'table', 'mask', 'source', 'not', 'route', 'route-duplicate', 'route-extra'):
                 args, data = fixture()
                 rules, routes = data[f'rule{family}'], data[f'route{family}']
                 if mutation == 'absent':
                     rules.clear()
                 elif mutation == 'duplicate':
                     rules.append(copy.deepcopy(rules[0]))
+                elif mutation == 'priority':
+                    rules[0]['priority'] = 32767
                 elif mutation == 'table':
                     rules[0]['table'] = 162
                 elif mutation == 'mask':
@@ -214,7 +216,7 @@ class Validator(unittest.TestCase):
                 else:
                     routes.append({'dst': 'default', 'table': 354, 'gateway': '192.0.2.1', 'dev': 'wan'})
                 with self.subTest(family=family, mutation=mutation):
-                    removable = mutation == 'absent' or (family == 6 and mutation == 'duplicate')
+                    removable = mutation in ('absent', 'priority') or (family == 6 and mutation in ('duplicate', 'route'))
                     self.check(args, data, 1 if removable else 2)
 
     def test_json_and_argument_errors(self):
@@ -253,6 +255,35 @@ class Validator(unittest.TestCase):
         self.check(args, data, 2)
 
 
+    def test_fakeip6_canonicalization_and_bare_prefix(self):
+        args, data = fixture()
+        data['rule6'][1]['dst'] = 'FDFE:DCBA:9876:0:0:0:0:1'
+        self.check(args, data)
+        bare = args[:]
+        bare[7] = 'fdfe:dcba:9876::1'
+        bare_data = copy.deepcopy(data)
+        bare_data['rule6'][1]['dstlen'] = 128
+        self.check(bare, bare_data)
+        wrong = args[:]
+        wrong[7] = 'fdfe:dcba:9876:2::1/64'
+        self.check(wrong, data, 2)
+
+    def test_fakeip6_not_null_is_ambiguous(self):
+        args, data = fixture()
+        data['rule6'][1]['not'] = None
+        self.check(args, data, 2)
+
+    def test_single_wrong_tun_route_is_repairable(self):
+        args, data = fixture('fake-ip-tun')
+        data['route4'][0]['dev'] = 'wan'
+        self.check(args, data, 1)
+
+    def test_single_wrong_tun_route_with_gateway_is_repairable(self):
+        args, data = fixture('fake-ip-tun')
+        data['route4'][0]['gateway'] = '192.0.2.1'
+        self.check(args, data, 1)
+
+
 class Watchdog(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='ax6-fw-health-')
@@ -261,7 +292,7 @@ class Watchdog(unittest.TestCase):
         self.bin.mkdir()
         self.env = dict(os.environ, PATH=str(self.bin) + ':' + os.environ['PATH'], MOCK_ROOT=str(self.root))
         self.env.update({f'AX6_FW_{key}': str(self.bin / value) for key, value in [('UCI', 'uci'), ('NFT', 'nft'), ('IP', 'ip'), ('UCODE', 'ucode'), ('PIDOF', 'pidof')]})
-        self.env.update(AX6_FW_INIT=str(self.root / 'init'), AX6_FW_SCOPE=str(self.bin / 'scope'), AX6_FW_CHECK=str(CHECK), AX6_FW_STATE=str(self.root / 'state'), AX6_FW_UPTIME=str(self.root / 'uptime'))
+        self.env.update(AX6_FW_INIT=str(self.root / 'init'), AX6_FW_SCOPE=str(self.bin / 'scope'), AX6_FW_CHECK=str(CHECK), AX6_FW_STATE=str(self.root / 'state'), AX6_FW_UPTIME=str(self.root / 'uptime'), AX6_FW_EFFECTIVE_STATE=str(self.root / 'effective.state'))
         self.write('uptime', '1000.00 900.00\n')
         self.write('config', 'config openclash\n')
         self.write('scope', IDENTITY + '\n')
@@ -324,6 +355,15 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
     def write(self, name, text):
         (self.root / name).write_text(text)
 
+    def write_state(self, **overrides):
+        state = dict(en_mode='fake-ip', ipv6_enable='1', ipv6_mode='3',
+                     enable_udp_proxy='1', enable_v6_udp_proxy='0',
+                     fakeip_range='198.18.0.1/16', fakeip_range6='fdfe:dcba:9876::1/64',
+                     fake_ip_range6_enable='1', router_self_proxy='1',
+                     enable_redirect_dns='1')
+        state.update(overrides)
+        self.write('effective.state', ''.join(f'{k}={v}\n' for k, v in state.items()))
+
     def script(self, name, text):
         path = self.bin / name
         path.write_text('#!' + os.path.realpath(os.sys.executable) + '\n' + text)
@@ -364,6 +404,19 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
         self.write('settings', json.dumps(settings))
         self.run_watch()
         self.assertEqual((self.root / 'reloads').read_text(), 'reload manual\n')
+
+    def test_published_effective_state_overrides_uci(self):
+        args, data = fixture('fake-ip-tun')
+        self.write('snapshot', json.dumps(data))
+        self.write_state(en_mode='fake-ip-tun')
+        self.run_watch(probe=True)
+
+    def test_state_fake6_disable_overrides_uci(self):
+        args, data = fixture()
+        data['rule6'] = [r for r in data['rule6'] if r.get('priority') != 1887]
+        self.write('snapshot', json.dumps(data))
+        self.write_state(fake_ip_range6_enable='0', fakeip_range6='2001:2::1/64')
+        self.run_watch(probe=True)
 
     def test_missing_tun_throw_route_is_auto_repaired(self):
         def drop_throw(data):

@@ -27,6 +27,13 @@ check_core_status()
       fi
    fi
 }
+get_config()
+{
+   RAW_CONFIG_FILE="/tmp/fake.yaml"
+   dns_port=7874
+   [ -z "$dns_port" ] && dns_port=7874 && uci -q set openclash.config.dns_port=7874
+   uci -q commit openclash
+}
 reload_service()
 {
    get_config
@@ -47,6 +54,9 @@ sh -n "$TMP/target"
 
 test "$(grep -Fc '# AX6 IPv6 TUN startup guard v1' "$TMP/target")" -eq 1
 test "$(grep -Fc '# AX6 reload serialization v1' "$TMP/target")" -eq 1
+test "$(grep -Fc '# AX6 effective state v1' "$TMP/target")" -eq 1
+grep -Fq 'ax6_publish_effective_state()' "$TMP/target"
+grep -Fq '   ax6_publish_effective_state' "$TMP/target"
 grep -Fq 'if [ -n "$en_mode_tun" ] || { [ "$ipv6_enable" = "1" ] && { [ "$ipv6_mode" -eq 2 ] || [ "$ipv6_mode" -eq 3 ]; }; }; then' "$TMP/target"
 grep -Fq 'if [ "$ipv6_enable" = "1" ] && { [ "$ipv6_mode" -eq 2 ] || [ "$ipv6_mode" -eq 3 ]; }; then' "$TMP/target"
 grep -Fq 'exec 9>>/tmp/ax6-openclash-reload.lock' "$TMP/target"
@@ -84,5 +94,27 @@ if python3 "$HELPER" check "$TMP/drift" >/dev/null 2>&1; then
 	echo "drifted startup guard unexpectedly passed check" >&2
 	exit 1
 fi
+
+# Execute the published effective-state function with mock variables.
+sed -n '/^# AX6 effective state v1$/,/^}$/p' "$TMP/target" > "$TMP/state.sh"
+cat > "$TMP/state-run.sh" <<'SH2'
+#!/bin/sh
+. "$1"
+uci_get_config() { case "$1" in en_mode) echo "fake-ip-tun";; *) echo "";; esac; }
+en_mode="normalized-ignored"
+ipv6_enable=1; ipv6_mode=3; enable_udp_proxy=1; enable_v6_udp_proxy=0
+fakeip_range=198.18.0.1/16; fakeip_range6='fdfe:dcba:9876::1/64'; fake_ip_range6_enable=1
+router_self_proxy=1; enable_redirect_dns=1
+ax6_publish_effective_state
+cat /tmp/ax6-openclash-effective.state
+rm -f /tmp/ax6-openclash-effective.state
+SH2
+state_out=$(sh "$TMP/state-run.sh" "$TMP/state.sh")
+printf '%s
+' "$state_out" | grep -Fxq 'en_mode=fake-ip-tun'
+printf '%s
+' "$state_out" | grep -Fxq 'fakeip_range=198.18.0.1/16'
+printf '%s
+' "$state_out" | grep -Fxq 'fake_ip_range6_enable=1'
 
 echo "test-openclash-startup-reload-guards: PASS"

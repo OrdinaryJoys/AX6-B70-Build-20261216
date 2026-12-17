@@ -13,6 +13,7 @@ SCOPE=${AX6_FW_SCOPE:-/usr/libexec/ax6-openclash-lan-scope}
 CHECK=${AX6_FW_CHECK:-/usr/libexec/ax6-openclash-fw-check.uc}
 STATE=${AX6_FW_STATE:-/tmp/ax6-openclash-fw-health}
 UPTIME=${AX6_FW_UPTIME:-/proc/uptime}
+EFFECTIVE_STATE=${AX6_FW_EFFECTIVE_STATE:-/tmp/ax6-openclash-effective.state}
 
 log() { logger -t ax6-openclash-fw-health "$*"; }
 UCI_PREFIX=openclash.config
@@ -42,7 +43,9 @@ contract() {
 fingerprint() {
 	# Do not store/export user credentials or subscription contents in state.
 	configuration=$("$UCI" -q export openclash) || return 2
-	printf '%s\n' "$configuration" | sha256sum | cut -d ' ' -f 1
+	state_hash=
+	[ ! -r "$EFFECTIVE_STATE" ] || state_hash=$(sha256sum "$EFFECTIVE_STATE" 2>/dev/null | cut -d ' ' -f 1)
+	printf '%s\n%s\n' "$configuration" "$state_hash" | sha256sum | cut -d ' ' -f 1
 }
 
 probe() {
@@ -79,6 +82,42 @@ probe() {
 	if [ "$fakeip_range6" = "0" ]; then
 		fakeip_range6=$(yaml_dns_value 'fake-ip-range6' || true)
 		[ -n "$fakeip_range6" ] || fakeip_range6=0
+	fi
+	# Prefer the effective values published by get_config (B78 init); fall back
+	# to the UCI/YAML resolver above when the state file is absent (older init).
+	if [ -r "$EFFECTIVE_STATE" ]; then
+		st_en_mode= st_ipv6_enable= st_ipv6_mode= st_udp= st_v6udp=
+		st_fakeip_range= st_fakeip_range6= st_fake6_enable=
+		st_router_self_proxy= st_redirect=
+		while IFS='=' read -r st_key st_value; do
+			case "$st_key" in
+				en_mode) st_en_mode=$st_value ;;
+				ipv6_enable) st_ipv6_enable=$st_value ;;
+				ipv6_mode) st_ipv6_mode=$st_value ;;
+				enable_udp_proxy) st_udp=$st_value ;;
+				enable_v6_udp_proxy) st_v6udp=$st_value ;;
+				fakeip_range) st_fakeip_range=$st_value ;;
+				fakeip_range6) st_fakeip_range6=$st_value ;;
+				fake_ip_range6_enable) st_fake6_enable=$st_value ;;
+				router_self_proxy) st_router_self_proxy=$st_value ;;
+				enable_redirect_dns) st_redirect=$st_value ;;
+			esac
+		done < "$EFFECTIVE_STATE"
+		if [ -n "$st_en_mode" ] && [ -n "$st_ipv6_enable" ] && [ -n "$st_ipv6_mode" ] && \
+			[ -n "$st_udp" ] && [ -n "$st_v6udp" ] && [ -n "$st_fakeip_range" ] && \
+			[ -n "$st_fakeip_range6" ] && [ -n "$st_fake6_enable" ] && [ -n "$st_router_self_proxy" ] && \
+			[ -n "$st_redirect" ]; then
+			mode=$st_en_mode
+			v6=$st_ipv6_enable
+			v6mode=$st_ipv6_mode
+			udp=$st_udp
+			v6udp=$st_v6udp
+			fakeip_range=$st_fakeip_range
+			fakeip_range6=$st_fakeip_range6
+			router_self_proxy=$st_router_self_proxy
+			enable_redirect_dns=$st_redirect
+			[ "$st_fake6_enable" = "1" ] || fakeip_range6=0
+		fi
 	fi
 	scope=$("$SCOPE") || { unavailable 'LAN identity unresolved'; return 2; }
 	# nft can render iif as a name even with -n. Bracket its RTM_GETLINK

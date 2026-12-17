@@ -16,6 +16,44 @@ import tempfile
 
 GUARD_MARKER = "# AX6 IPv6 TUN startup guard v1"
 LOCK_MARKER = "# AX6 reload serialization v1"
+STATE_MARKER = "# AX6 effective state v1"
+GET_CONFIG_HEAD = """get_config()
+{
+   RAW_CONFIG_FILE="""
+GET_CONFIG_END = """   [ -z "$dns_port" ] && dns_port=7874 && uci -q set openclash.config.dns_port=7874
+   uci -q commit openclash
+}
+"""
+NEW_GET_CONFIG_END = """   [ -z "$dns_port" ] && dns_port=7874 && uci -q set openclash.config.dns_port=7874
+   uci -q commit openclash
+   ax6_publish_effective_state
+}
+"""
+STATE_FN = """# AX6 effective state v1
+# Publish the resolved get_config values for the read-only fw-health probe.
+# This is the same source of truth used to build TUN policy (incl. raw en_mode,
+# YAML fake-ip ranges and the derived fake_ip_range6_enable); no credentials.
+ax6_publish_effective_state()
+{
+   local ax6_effective_state=/tmp/ax6-openclash-effective.state
+   local ax6_effective_tmp=\"${ax6_effective_state}.tmp.$$\"
+   local ax6_raw_en_mode
+   ax6_raw_en_mode=$(uci_get_config \"en_mode\")
+   {
+      printf 'en_mode=%s\\n' \"${ax6_raw_en_mode:-}\"
+      printf 'ipv6_enable=%s\\n' \"${ipv6_enable:-0}\"
+      printf 'ipv6_mode=%s\\n' \"${ipv6_mode:-0}\"
+      printf 'enable_udp_proxy=%s\\n' \"${enable_udp_proxy:-1}\"
+      printf 'enable_v6_udp_proxy=%s\\n' \"${enable_v6_udp_proxy:-0}\"
+      printf 'fakeip_range=%s\\n' \"${fakeip_range:-0}\"
+      printf 'fakeip_range6=%s\\n' \"${fakeip_range6:-0}\"
+      printf 'fake_ip_range6_enable=%s\\n' \"${fake_ip_range6_enable:-0}\"
+      printf 'router_self_proxy=%s\\n' \"${router_self_proxy:-1}\"
+      printf 'enable_redirect_dns=%s\\n' \"${enable_redirect_dns:-1}\"
+   } > \"$ax6_effective_tmp\" 2>/dev/null && chmod 644 \"$ax6_effective_tmp\" 2>/dev/null && mv -f \"$ax6_effective_tmp\" \"$ax6_effective_state\" 2>/dev/null
+   rm -f \"$ax6_effective_tmp\" 2>/dev/null
+}
+"""
 OLD_OUTER = '''   if [ -n "$en_mode_tun" ] || [ "$ipv6_mode" -eq 2 ] || [ "$ipv6_mode" -eq 3 ]; then
       check_mod "tun"
 '''
@@ -71,6 +109,12 @@ def check(text):
         die("inject-startup-guards: reload serialization block missing/duplicated")
     if text.count(NEW_RELOAD_HEAD) != 1:
         die("inject-startup-guards: locked reload_service header missing/duplicated")
+    if text.count(STATE_MARKER) != 1 or text.count(STATE_FN) != 1:
+        die("inject-startup-guards: effective state publisher missing/duplicated")
+    if text.count(GET_CONFIG_HEAD) != 1 or text.count(NEW_GET_CONFIG_END) != 1:
+        die("inject-startup-guards: get_config state anchor missing/duplicated")
+    if text.count(GET_CONFIG_END):
+        die("inject-startup-guards: unmodified get_config end still present")
     return 0
 
 
@@ -82,8 +126,12 @@ def apply(text):
         die("inject-startup-guards: IPv6 TUN condition anchors missing/ambiguous")
     if text.count(RELOAD_HEAD) != 1:
         die("inject-startup-guards: reload_service header anchor missing/ambiguous")
+    if text.count(GET_CONFIG_HEAD) != 1 or text.count(GET_CONFIG_END) != 1:
+        die("inject-startup-guards: get_config state anchors missing/ambiguous")
     out = text.replace(OLD_OUTER, NEW_OUTER, 1).replace(OLD_INNER, NEW_INNER, 1)
     out = out.replace(RELOAD_HEAD, RELOAD_HEAD + LOCK_BLOCK, 1)
+    out = out.replace(GET_CONFIG_HEAD, STATE_FN + GET_CONFIG_HEAD, 1)
+    out = out.replace(GET_CONFIG_END, NEW_GET_CONFIG_END, 1)
     check(out)
     return out
 

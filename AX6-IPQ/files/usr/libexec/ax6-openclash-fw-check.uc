@@ -28,7 +28,7 @@ if (!match(mode, /^(fake-ip|redir-host)(-tun|-mix)?$/) ||
 	!match(udp, /^[01]$/) || !match(v6udp, /^[01]$/) ||
 	!match(router_self_proxy, /^[01]$/) || !match(enable_redirect_dns, /^[0-2]$/) ||
 	!(fakeip_range == '0' || match(fakeip_range, /^[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]{1,2})?$/)) ||
-	!(fakeip_range6 == '0' || fakeip_range6 == '' || match(fakeip_range6, /^[0-9a-fA-F:]+\/[0-9]{1,3}$/)))
+	!(fakeip_range6 == '0' || fakeip_range6 == '' || match(fakeip_range6, /^[0-9a-fA-F:]+(\/[0-9]{1,3})?$/)))
 	fail('unsupported policy configuration', 2);
 let tun = match(mode, /-tun$/) != null, mixed = match(mode, /-mix$/) != null;
 let mark4 = tun || mixed || udp == '1' || mode == 'fake-ip';
@@ -145,6 +145,62 @@ for (let name, want in expected) {
 	if (!chains[name] || !functional) fail(`missing functional ${name} backend`, 1);
 }
 
+function canonical_ipv6(value) {
+	let v = lc(value);
+	let halves = split(v, '::');
+	if (length(halves) > 2) return null;
+	let head = length(halves[0]) ? split(halves[0], ':') : [];
+	let tail = [];
+	if (length(halves) == 2) tail = length(halves[1]) ? split(halves[1], ':') : [];
+	let groups = [];
+	let i = 0;
+	while (i < length(head)) { push(groups, head[i]); i++; }
+	if (length(halves) == 2) {
+		let zeros = 8 - length(head) - length(tail);
+		if (zeros < 1) return null;
+		i = 0;
+		while (i < zeros) { push(groups, '0'); i++; }
+		i = 0;
+		while (i < length(tail)) { push(groups, tail[i]); i++; }
+	}
+	if (length(groups) != 8) return null;
+	let nums = [];
+	i = 0;
+	while (i < 8) {
+		if (!match(groups[i], /^[0-9a-f]{1,4}$/)) return null;
+		push(nums, int(groups[i], 16));
+		i++;
+	}
+	let best_start = -1, best_len = 0, cur_start = -1, cur_len = 0;
+	i = 0;
+	while (i < 8) {
+		if (nums[i] == 0) {
+			if (cur_start < 0) { cur_start = i; cur_len = 1; } else cur_len++;
+			if (cur_len > best_len) { best_len = cur_len; best_start = cur_start; }
+		} else { cur_start = -1; cur_len = 0; }
+		i++;
+	}
+	let out = [];
+	if (best_len >= 2) {
+		i = 0;
+		while (i < best_start) { push(out, sprintf('%x', nums[i])); i++; }
+		let right = [];
+		i = best_start + best_len;
+		while (i < 8) { push(right, sprintf('%x', nums[i])); i++; }
+		return join(':', out) + '::' + join(':', right);
+	}
+	i = 0;
+	while (i < 8) { push(out, sprintf('%x', nums[i])); i++; }
+	return join(':', out);
+}
+
+function preferred_priority(family, tunnel, rule) {
+	let p = number(rule.priority);
+	if (p == null) return false;
+	if (tunnel || family == 6) return p == 1888;
+	return p > 0 && p < 32766;
+}
+
 function policy(family, needed, tunnel) {
 	if (!needed) return;
 	// TUN policy is restored by the synchronous reload helper. Missing or
@@ -158,13 +214,25 @@ function policy(family, needed, tunnel) {
 	let what_rule = tunnel ? 'TUN' : 'proxy';
 	if (length(rules) == 0) fail(`missing IPv${family} ${what_rule} mark rule`, 1);
 	if (length(exact) != length(rules)) fail(`ambiguous IPv${family} ${what_rule} mark rule`, 2);
+	let preferred = filter(rules, r => preferred_priority(family, tunnel, r));
+	if (length(preferred) != length(rules)) fail(`IPv${family} ${what_rule} mark rule priority misplaced`, 1);
 	if (length(rules) != 1) fail(`duplicate IPv${family} ${what_rule} mark rule`, tunnel ? 1 : 2);
 	let defaults = filter(data[`route${family}`], r => number(r.table) == 354 && r.dst == 'default');
 	let routes = filter(defaults, r =>
 		r.dev == (tunnel ? 'utun' : 'lo') && (tunnel ? !r.type || r.type == 'unicast' : r.type == 'local') &&
 		!r.gateway && !r.nexthops && index(r.flags || [], 'linkdown') == -1);
-	if (length(defaults) == 0) fail(`missing IPv${family} proxy route`, 1);
-	if (length(defaults) != 1 || length(routes) != 1) fail(`ambiguous IPv${family} proxy route`, 2);
+	if (tunnel) {
+		if (length(defaults) == 0) fail(`missing IPv${family} proxy route`, 1);
+		if (length(defaults) > 1) fail(`ambiguous IPv${family} proxy route`, 2);
+		if (index(defaults[0].flags || [], 'linkdown') != -1) fail(`ambiguous IPv${family} proxy route (linkdown)`, 2);
+		if (length(routes) != 1) {
+			if (defaults[0].type && defaults[0].type != 'unicast') fail(`ambiguous IPv${family} proxy route`, 2);
+			fail(`wrong IPv${family} TUN proxy route (single; repairable by replace)`, 1);
+		}
+	} else {
+		if (length(defaults) == 0) fail(`missing IPv${family} proxy route`, 1);
+		if (length(defaults) != 1 || length(routes) != 1) fail(`ambiguous IPv${family} proxy route`, 2);
+	}
 }
 policy(4, mark4, tun || mixed);
 policy(6, mark6, v6mode == '2' || v6mode == '3');
@@ -187,12 +255,14 @@ if (mark4 && (tun || mixed) && fakeip_range != '0') {
 // IPv6 fake-ip bypass rule (pref 1887) is also restored by the helper.
 if (v6 == '1' && (v6mode == '2' || v6mode == '3') && fake6_enabled &&
 	(router_self_proxy == '1' || (enable_redirect_dns != '2' && base_mode == 'fake-ip'))) {
-	let fm = match(fakeip_range6, /^([0-9a-fA-F:]+)\/([0-9]{1,3})$/);
+	let fm = match(fakeip_range6, /^([0-9a-fA-F:]+)(\/([0-9]{1,3}))?$/);
 	if (!fm) fail('unsupported fake-ip6 range', 2);
-	let dst = fm[1], plen = int(fm[2]);
+	let dst = canonical_ipv6(fm[1]);
+	let plen = fm[3] != null ? int(fm[3]) : 128;
+	if (dst == null || plen < 0 || plen > 128) fail('unsupported fake-ip6 range', 2);
 	let f6 = filter(data.rule6, r => number(r.priority) == 1887);
 	if (length(f6) == 0) fail('missing IPv6 fake-ip6 rule', 1);
-	let good = filter(f6, r => number(r.table) == 354 && r.iif == 'lo' && r.dst == dst &&
+	let good = filter(f6, r => number(r.table) == 354 && r.iif == 'lo' && canonical_ipv6(r.dst) == dst &&
 		number(r.dstlen) == plen && (!r.src || r.src == 'all') && !r.fwmark && !r.oif && !('not' in r));
 	if (length(good) != length(f6)) fail('ambiguous IPv6 fake-ip6 rule', 2);
 	if (length(f6) != 1) fail('duplicate IPv6 fake-ip6 rule', 1);
