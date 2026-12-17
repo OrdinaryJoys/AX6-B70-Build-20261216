@@ -73,9 +73,9 @@ grep -Fq 'unconditional start_run_core chown' "$TMP/unconditional-core-chown.log
 
 sed '/ax6_reload_reassert_tun_policy/d' "$TMP/openclash-good" > "$TMP/no-v6-reload"
 if "$GATE" "$TMP/no-v6-reload" > "$TMP/no-v6-reload.log" 2>&1; then
-    echo 'runtime contract gate accepted missing IPv6 TUN reload helper' >&2
+    echo 'runtime contract gate accepted missing TUN reload helper' >&2
     exit 1
 fi
-grep -Fq 'AX6 IPv6 TUN reload policy reassert' "$TMP/no-v6-reload.log"
+grep -Fq 'AX6 TUN reload policy reassert' "$TMP/no-v6-reload.log"
 
 echo 'test-openclash-runtime-contract: PASS'
