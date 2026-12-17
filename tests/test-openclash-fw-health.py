@@ -197,7 +197,7 @@ class Validator(unittest.TestCase):
                 else:
                     routes.append({'dst': 'default', 'table': 354, 'gateway': '192.0.2.1', 'dev': 'wan'})
                 with self.subTest(family=family, mutation=mutation):
-                    self.check(args, data, 2 if family == 6 else 1)
+                    self.check(args, data, 1)
 
     def test_json_and_argument_errors(self):
         args, data = fixture()
@@ -328,6 +328,9 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
                 data[family].clear()
                 self.write('snapshot', json.dumps(data))
                 self.write('repaired', json.dumps(fixture(mode)[1]))
+                settings = json.loads((self.root / 'settings').read_text())
+                settings['en_mode'] = mode
+                self.write('settings', json.dumps(settings))
                 self.run_watch()
                 self.assertEqual((self.root / 'reloads').read_text(), 'reload manual\n')
                 self.tearDown()
