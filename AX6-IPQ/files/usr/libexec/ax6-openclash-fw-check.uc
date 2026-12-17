@@ -153,31 +153,25 @@ function policy(family, needed, tunnel) {
 	let rules = filter(data[`rule${family}`], r => number(r.fwmark) == 354);
 	let exact = filter(rules, r => number(r.table) == 354 &&
 		(r.fwmask == null || number(r.fwmask) == 4294967295) &&
-		(!r.src || r.src == 'all') && !r.dst && !r.iif && !r.oif && !r.not);
-	if (tunnel) {
-		if (length(rules) == 0) fail(`missing IPv${family} mark rule`, 1);
-		if (length(exact) != length(rules)) fail(`ambiguous IPv${family} mark rule`, 2);
-		if (length(rules) != 1) fail(`duplicate IPv${family} mark rule`, 1);
-	} else if (length(rules) != 1 || length(exact) != 1) {
-		fail(`missing/ambiguous IPv${family} mark rule`, 1);
-	}
+		(!r.src || r.src == 'all') && !r.dst && !r.iif && !r.oif && !('not' in r));
+	// All modes: absent => repairable (1); malformed/ambiguous => not auto-repairable (2).
+	let what_rule = tunnel ? 'TUN' : 'proxy';
+	if (length(rules) == 0) fail(`missing IPv${family} ${what_rule} mark rule`, 1);
+	if (length(exact) != length(rules)) fail(`ambiguous IPv${family} ${what_rule} mark rule`, 2);
+	if (length(rules) != 1) fail(`duplicate IPv${family} ${what_rule} mark rule`, tunnel ? 1 : 2);
 	let defaults = filter(data[`route${family}`], r => number(r.table) == 354 && r.dst == 'default');
 	let routes = filter(defaults, r =>
 		r.dev == (tunnel ? 'utun' : 'lo') && (tunnel ? !r.type || r.type == 'unicast' : r.type == 'local') &&
 		!r.gateway && !r.nexthops && index(r.flags || [], 'linkdown') == -1);
-	if (tunnel) {
-		if (length(defaults) == 0) fail(`missing IPv${family} proxy route`, 1);
-		if (length(defaults) != 1 || length(routes) != 1) fail(`ambiguous IPv${family} proxy route`, 2);
-	} else if (length(defaults) != 1 || length(routes) != 1) {
-		fail(`missing/ambiguous IPv${family} proxy route`, 1);
-	}
+	if (length(defaults) == 0) fail(`missing IPv${family} proxy route`, 1);
+	if (length(defaults) != 1 || length(routes) != 1) fail(`ambiguous IPv${family} proxy route`, 2);
 }
 policy(4, mark4, tun || mixed);
 policy(6, mark6, v6mode == '2' || v6mode == '3');
 
 // IPv4 TUN helper restores PROXY_THROW_NETS. Missing throw routes are
 // repairable via reload manual; verify them (the B75 probe did not).
-if (mark4 && (tun || mixed)) {
+if (mark4 && (tun || mixed) && fakeip_range != '0') {
 	let fake_prefix = null;
 	let fm = match(fakeip_range, /^([0-9]+)\.([0-9]+)\./);
 	if (fm) fake_prefix = `${int(fm[1])}.${int(fm[2])}`;
@@ -199,7 +193,7 @@ if (v6 == '1' && (v6mode == '2' || v6mode == '3') && fake6_enabled &&
 	let f6 = filter(data.rule6, r => number(r.priority) == 1887);
 	if (length(f6) == 0) fail('missing IPv6 fake-ip6 rule', 1);
 	let good = filter(f6, r => number(r.table) == 354 && r.iif == 'lo' && r.dst == dst &&
-		number(r.dstlen) == plen && (!r.src || r.src == 'all') && !r.fwmark && !r.oif && !r.not);
+		number(r.dstlen) == plen && (!r.src || r.src == 'all') && !r.fwmark && !r.oif && !('not' in r));
 	if (length(good) != length(f6)) fail('ambiguous IPv6 fake-ip6 rule', 2);
 	if (length(f6) != 1) fail('duplicate IPv6 fake-ip6 rule', 1);
 }

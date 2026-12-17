@@ -192,7 +192,7 @@ class Validator(unittest.TestCase):
 
     def test_policy_mutations(self):
         for family in (4, 6):
-            for mutation in ('absent', 'duplicate', 'table', 'mask', 'source', 'route', 'route-duplicate', 'route-extra'):
+            for mutation in ('absent', 'duplicate', 'table', 'mask', 'source', 'not', 'route', 'route-duplicate', 'route-extra'):
                 args, data = fixture()
                 rules, routes = data[f'rule{family}'], data[f'route{family}']
                 if mutation == 'absent':
@@ -205,6 +205,8 @@ class Validator(unittest.TestCase):
                     rules[0]['fwmask'] = '0xff'
                 elif mutation == 'source':
                     rules[0]['src'] = '192.0.2.0/24'
+                elif mutation == 'not':
+                    rules[0]['not'] = None
                 elif mutation == 'route':
                     routes[0]['dev'] = 'wan'
                 elif mutation == 'route-duplicate':
@@ -212,8 +214,8 @@ class Validator(unittest.TestCase):
                 else:
                     routes.append({'dst': 'default', 'table': 354, 'gateway': '192.0.2.1', 'dev': 'wan'})
                 with self.subTest(family=family, mutation=mutation):
-                    expected = 2 if family == 6 and mutation not in ('absent', 'duplicate') else 1
-                    self.check(args, data, expected)
+                    removable = mutation == 'absent' or (family == 6 and mutation == 'duplicate')
+                    self.check(args, data, 1 if removable else 2)
 
     def test_json_and_argument_errors(self):
         args, data = fixture()
@@ -248,7 +250,7 @@ class Validator(unittest.TestCase):
         data['route4'].append({'dst': 'default', 'table': 'main', 'gateway': '192.0.2.1', 'dev': 'wan'})
         self.check(args, data)
         data['route4'][0]['flags'] = ['linkdown']
-        self.check(args, data, 1)
+        self.check(args, data, 2)
 
 
 class Watchdog(unittest.TestCase):

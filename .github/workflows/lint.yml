@@ -308,6 +308,7 @@ jobs:
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$testdir/openclash"
           python3 .github/scripts/inject-openclash-startup-reload-guards.py apply "$testdir/openclash"
           python3 .github/scripts/inject-openclash-startup-reload-guards.py check "$testdir/openclash"
+          python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$testdir/openclash"
           AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-proxy-scope.py "$testdir/openclash"
           python3 tests/test-openclash-dns-scope.py "$testdir/openclash"
           AX6_TEST_INIT="$testdir/openclash" AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-fw-health.py

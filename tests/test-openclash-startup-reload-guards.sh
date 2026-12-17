@@ -50,7 +50,8 @@ test "$(grep -Fc '# AX6 reload serialization v1' "$TMP/target")" -eq 1
 grep -Fq 'if [ -n "$en_mode_tun" ] || { [ "$ipv6_enable" = "1" ] && { [ "$ipv6_mode" -eq 2 ] || [ "$ipv6_mode" -eq 3 ]; }; }; then' "$TMP/target"
 grep -Fq 'if [ "$ipv6_enable" = "1" ] && { [ "$ipv6_mode" -eq 2 ] || [ "$ipv6_mode" -eq 3 ]; }; then' "$TMP/target"
 grep -Fq 'exec 9>>/tmp/ax6-openclash-reload.lock' "$TMP/target"
-grep -Fq 'flock 9 || return 1' "$TMP/target"
+grep -Fq 'while ! flock -n 9; do' "$TMP/target"
+grep -Fq 'AX6 reload lock timeout after 120s' "$TMP/target"
 
 # Idempotent.
 before=$(sha256sum "$TMP/target" | cut -d' ' -f1)

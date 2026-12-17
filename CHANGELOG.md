@@ -14,6 +14,14 @@
 
 ### 变更
 
+- B77: 复审后残余 P3 清理：
+  * fw-health get() 采用与 init 一致的 @overwrite[0]→config 优先级，并处理 fakeip_range=0 /
+    fakeip_range6=0 的 YAML 回退（fakeip-range/fakeip-range6），对齐 effective 配置。
+  * fw-check 修正 `not` 反选规则判定（key presence，而非值）；non-TUN 歧义也归 status2；
+    TUN 缺/重复 rule 仍可修1；缺 throw/fakeip6→1。
+  * reload flock 改为 `flock -n`+120s 重试超时；guard 测试同步。
+  * lint 在 guard apply 后补 v6 injector check（防止 anchor 回归再次漏检）。
+  * 更新 mutation 测试（not:null、non-TUN 分类）；B65 实时 B77 probe PASS、约910.7ms。
 - B76: 针对 B75 独立复审 P3 的根因修复：
   * TUN policy 精确分类（缺失/重复→可修1；table/mask/source/route歧义→2，避免无限重试）；utun缺失→2。
   * fw-check 新增 IPv4 TUN throw-route 探针与条件性 IPv6 fake-ip6(1887) 探针；

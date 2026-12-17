@@ -37,7 +37,15 @@ LOCK_BLOCK = '''   # AX6 reload serialization v1: serialize watchdog / fw4 inclu
    # reloads; fd 9 is process-held and released when this init process exits.
    if command -v flock >/dev/null 2>&1; then
       exec 9>>/tmp/ax6-openclash-reload.lock
-      flock 9 || return 1
+      ax6_reload_lock_try=0
+      while ! flock -n 9; do
+         ax6_reload_lock_try=$((ax6_reload_lock_try + 1))
+         if [ "$ax6_reload_lock_try" -ge 120 ]; then
+            LOG_OUT "AX6 reload lock timeout after 120s"
+            return 1
+         fi
+         sleep 1
+      done
    fi
 '''
 

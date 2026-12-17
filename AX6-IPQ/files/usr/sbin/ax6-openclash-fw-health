@@ -15,7 +15,14 @@ STATE=${AX6_FW_STATE:-/tmp/ax6-openclash-fw-health}
 UPTIME=${AX6_FW_UPTIME:-/proc/uptime}
 
 log() { logger -t ax6-openclash-fw-health "$*"; }
-get() { "$UCI" -q get "openclash.config.$1"; }
+UCI_PREFIX=openclash.config
+get() { "$UCI" -q get "$UCI_PREFIX.$1" || "$UCI" -q get "openclash.config.$1"; }
+# Match OpenClash get_config's YAML fallback when the UCI value is the "0" sentinel.
+yaml_dns_value() {
+	cfg_file=$("$UCI" -q get "$UCI_PREFIX.config_path" 2>/dev/null) || cfg_file=$("$UCI" -q get openclash.config.config_path 2>/dev/null)
+	[ -n "$cfg_file" ] && [ -r "$cfg_file" ] || return 1
+	sed -n "s/^[[:space:]]*${1}:[[:space:]]*//p" "$cfg_file" 2>/dev/null | head -n 1 | tr -d "\"'"
+}
 unavailable() { DIAGNOSTIC="UNVERIFIED: $*"; printf '%s\n' "$DIAGNOSTIC" >&2; return 2; }
 
 contract() {
@@ -40,6 +47,11 @@ fingerprint() {
 
 probe() {
 	DIAGNOSTIC='configuration/command validation failed'
+	if "$UCI" -q get 'openclash.@overwrite[0]' >/dev/null 2>&1; then
+		UCI_PREFIX='openclash.@overwrite[0]'
+	else
+		UCI_PREFIX=openclash.config
+	fi
 	enabled=$(get enable) || { unavailable 'enable setting unavailable'; return 2; }
 	case "$enabled" in 0) return 3 ;; 1) ;; *) unavailable 'invalid enable setting'; return 2 ;; esac
 	command -v "$PIDOF" >/dev/null || return 2
@@ -60,6 +72,14 @@ probe() {
 	[ -n "$fakeip_range6" ] || fakeip_range6=0
 	[ -n "$router_self_proxy" ] || router_self_proxy=1
 	[ -n "$enable_redirect_dns" ] || enable_redirect_dns=1
+	if [ "$fakeip_range" = "0" ]; then
+		fakeip_range=$(yaml_dns_value 'fake-ip-range' || true)
+		[ -n "$fakeip_range" ] || fakeip_range=198.18.0.1/16
+	fi
+	if [ "$fakeip_range6" = "0" ]; then
+		fakeip_range6=$(yaml_dns_value 'fake-ip-range6' || true)
+		[ -n "$fakeip_range6" ] || fakeip_range6=0
+	fi
 	scope=$("$SCOPE") || { unavailable 'LAN identity unresolved'; return 2; }
 	# nft can render iif as a name even with -n. Bracket its RTM_GETLINK
 	# lookup with identity snapshots; the validator rejects changes/ambiguity.
