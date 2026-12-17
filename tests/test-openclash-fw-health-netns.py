@@ -54,7 +54,8 @@ def main():
             snapshot[f'route{family}'] = json.loads(ns('ip', '-j', f'-{family}', 'route', 'show', 'table', 'all'))
         snapshot['links_after'] = json.loads(ns('ip', '-j', 'link', 'show'))
         result = subprocess.run(['ip', 'netns', 'exec', name, *UCODE, str(CHECK),
-                                 f'iifname "lan" meta iif {index()}', mode, '1', str(v6mode), '1', '0'],
+                                 f'iifname "lan" meta iif {index()}', mode, '1', str(v6mode), '1', '0',
+                                '198.18.0.1/16', 'fdfe:dcba:9876::1/64', '1', '1'],
                                 input=json.dumps(snapshot), text=True, capture_output=True, timeout=20)
         assert result.returncode == status, (mode, v6mode, status, result.stdout, result.stderr, snapshot)
 
@@ -90,6 +91,11 @@ table inet fw4 {
                         if owned:
                             assert len(owned) == 1 and owned[0].get('fwmark') == '0x162' and str(owned[0].get('table')) == '354', owned
                             ns('ip', f'-{family}', 'rule', 'del', 'priority', '1888', 'fwmark', '0x162', 'lookup', '0x162')
+                        owned7 = [rule for rule in rules if rule.get('priority') == 1887]
+                        if owned7:
+                            assert len(owned7) == 1 and str(owned7[0].get('table')) == '354', owned7
+                            ns('ip', '-6', 'rule', 'del', 'priority', '1887', 'iif', 'lo',
+                               'to', 'fdfe:dcba:9876::1/64', 'lookup', '0x162')
                         # A fresh namespace has no IPv4 FIB table 354 yet.
                         # Do not suppress arbitrary ip errors to handle absence.
                         routes = json.loads(ns('ip', '-j', f'-{family}', 'route', 'show', 'table', 'all'))
@@ -99,6 +105,13 @@ table inet fw4 {
                             ns('ip', f'-{family}', 'rule', 'add', 'priority', '1888', 'fwmark', '0x162', 'lookup', '0x162')
                             tunnel = tun or mixed if family == 4 else v6mode in (2, 3)
                             ns('ip', f'-{family}', 'route', 'add', *(['default', 'dev', 'utun'] if tunnel else ['local', 'default', 'dev', 'lo']), 'table', '0x162')
+                            if family == 6 and v6mode in (2, 3):
+                                ns('ip', '-6', 'rule', 'add', 'priority', '1887', 'iif', 'lo',
+                                   'to', 'fdfe:dcba:9876::1/64', 'lookup', '0x162')
+                            if family == 4 and (tun or mixed):
+                                for cidr in ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
+                                             '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16'):
+                                    ns('ip', '-4', 'route', 'add', 'throw', cidr, 'table', '0x162')
                     chosen = [(chain, body) for chain, body in sites
                               if not (chain == 'dstnat' and ((body.endswith('jump openclash') and tun) or
                                       (body.endswith('jump openclash_v6') and v6mode not in (1, 3))))

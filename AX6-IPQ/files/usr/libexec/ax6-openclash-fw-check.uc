@@ -18,16 +18,25 @@ function scalar(value) {
 	return value;
 }
 
-if (length(ARGV) != 6) fail('invalid arguments', 2);
+if (length(ARGV) != 10) fail('invalid arguments', 2);
 let identity = match(ARGV[0], /^iifname "([a-zA-Z0-9_.:-]{1,15})" meta iif ([1-9][0-9]*)$/);
 if (!identity) fail('invalid LAN identity', 2);
 let mode = ARGV[1], v6 = ARGV[2], v6mode = ARGV[3], udp = ARGV[4], v6udp = ARGV[5];
+let fakeip_range = ARGV[6], fakeip_range6 = ARGV[7], router_self_proxy = ARGV[8], enable_redirect_dns = ARGV[9];
 if (!match(mode, /^(fake-ip|redir-host)(-tun|-mix)?$/) ||
 	!match(v6, /^[01]$/) || !match(v6mode, /^[0-3]$/) ||
-	!match(udp, /^[01]$/) || !match(v6udp, /^[01]$/)) fail('unsupported configuration', 2);
+	!match(udp, /^[01]$/) || !match(v6udp, /^[01]$/) ||
+	!match(router_self_proxy, /^[01]$/) || !match(enable_redirect_dns, /^[0-2]$/) ||
+	!(fakeip_range == '0' || match(fakeip_range, /^[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]{1,2})?$/)) ||
+	!(fakeip_range6 == '0' || fakeip_range6 == '' || match(fakeip_range6, /^[0-9a-fA-F:]+\/[0-9]{1,3}$/)))
+	fail('unsupported policy configuration', 2);
 let tun = match(mode, /-tun$/) != null, mixed = match(mode, /-mix$/) != null;
 let mark4 = tun || mixed || udp == '1' || mode == 'fake-ip';
 let mark6 = v6 == '1' && (v6udp == '1' || v6mode != '1');
+let base_mode = match(mode, /^(fake-ip|redir-host)/)[1];
+let fake6_enabled = fakeip_range6 != '' && fakeip_range6 != '0';
+let need_tun = (mark4 && (tun || mixed)) || (mark6 && (v6mode == '2' || v6mode == '3'));
+let PROXY_THROW_NETS = ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16'];
 let expected = {};
 function need(target, chain, family, protocol) {
 	expected[target] = { chain, family, protocol, lan: 0, lo: 0 };
@@ -62,6 +71,7 @@ if (length(keys(links)) != length(keys(after_links))) fail('interface identities
 for (let name, idx in links)
 	if (after_links[name] != idx) fail('interface identities changed during snapshot', 2);
 if (links[identity[1]] != int(identity[2])) fail('LAN identity differs from interface snapshot', 2);
+if (need_tun && !('utun' in links)) fail('required utun interface missing', 2);
 
 let chains = {}, backends = {};
 for (let item in data.fw4.nftables) {
@@ -137,20 +147,60 @@ for (let name, want in expected) {
 
 function policy(family, needed, tunnel) {
 	if (!needed) return;
+	// TUN policy is restored by the synchronous reload helper. Missing or
+	// exactly-duplicated fwmark rules are repairable (status 1); truly
+	// ambiguous rules/routes are status 2 so fw-health does not loop reloads.
 	let rules = filter(data[`rule${family}`], r => number(r.fwmark) == 354);
-	if (length(rules) != 1 || number(rules[0].table) != 354 ||
-		(rules[0].fwmask != null && number(rules[0].fwmask) != 4294967295) ||
-		(rules[0].src && rules[0].src != 'all') || rules[0].dst || rules[0].iif || rules[0].oif || rules[0].not)
-		// TUN policy is restored by the synchronous reload helper, so a missing
-		// TUN rule/route is repairable via reload manual (status 1).
+	let exact = filter(rules, r => number(r.table) == 354 &&
+		(r.fwmask == null || number(r.fwmask) == 4294967295) &&
+		(!r.src || r.src == 'all') && !r.dst && !r.iif && !r.oif && !r.not);
+	if (tunnel) {
+		if (length(rules) == 0) fail(`missing IPv${family} mark rule`, 1);
+		if (length(exact) != length(rules)) fail(`ambiguous IPv${family} mark rule`, 2);
+		if (length(rules) != 1) fail(`duplicate IPv${family} mark rule`, 1);
+	} else if (length(rules) != 1 || length(exact) != 1) {
 		fail(`missing/ambiguous IPv${family} mark rule`, 1);
+	}
 	let defaults = filter(data[`route${family}`], r => number(r.table) == 354 && r.dst == 'default');
 	let routes = filter(defaults, r =>
 		r.dev == (tunnel ? 'utun' : 'lo') && (tunnel ? !r.type || r.type == 'unicast' : r.type == 'local') &&
 		!r.gateway && !r.nexthops && index(r.flags || [], 'linkdown') == -1);
-	if (length(defaults) != 1 || length(routes) != 1)
+	if (tunnel) {
+		if (length(defaults) == 0) fail(`missing IPv${family} proxy route`, 1);
+		if (length(defaults) != 1 || length(routes) != 1) fail(`ambiguous IPv${family} proxy route`, 2);
+	} else if (length(defaults) != 1 || length(routes) != 1) {
 		fail(`missing/ambiguous IPv${family} proxy route`, 1);
+	}
 }
 policy(4, mark4, tun || mixed);
 policy(6, mark6, v6mode == '2' || v6mode == '3');
+
+// IPv4 TUN helper restores PROXY_THROW_NETS. Missing throw routes are
+// repairable via reload manual; verify them (the B75 probe did not).
+if (mark4 && (tun || mixed)) {
+	let fake_prefix = null;
+	let fm = match(fakeip_range, /^([0-9]+)\.([0-9]+)\./);
+	if (fm) fake_prefix = `${int(fm[1])}.${int(fm[2])}`;
+	let throws = filter(data.route4, r => number(r.table) == 354 && r.type == 'throw');
+	for (let cidr in PROXY_THROW_NETS) {
+		let cm = match(cidr, /^([0-9]+)\.([0-9]+)\./);
+		if (fake_prefix != null && cm && `${int(cm[1])}.${int(cm[2])}` == fake_prefix) continue;
+		if (length(filter(throws, r => r.dst == cidr)) == 0)
+			fail(`missing IPv4 TUN throw route ${cidr}`, 1);
+	}
+}
+
+// IPv6 fake-ip bypass rule (pref 1887) is also restored by the helper.
+if (v6 == '1' && (v6mode == '2' || v6mode == '3') && fake6_enabled &&
+	(router_self_proxy == '1' || (enable_redirect_dns != '2' && base_mode == 'fake-ip'))) {
+	let fm = match(fakeip_range6, /^([0-9a-fA-F:]+)\/([0-9]{1,3})$/);
+	if (!fm) fail('unsupported fake-ip6 range', 2);
+	let dst = fm[1], plen = int(fm[2]);
+	let f6 = filter(data.rule6, r => number(r.priority) == 1887);
+	if (length(f6) == 0) fail('missing IPv6 fake-ip6 rule', 1);
+	let good = filter(f6, r => number(r.table) == 354 && r.iif == 'lo' && r.dst == dst &&
+		number(r.dstlen) == plen && (!r.src || r.src == 'all') && !r.fwmark && !r.oif && !r.not);
+	if (length(good) != length(f6)) fail('ambiguous IPv6 fake-ip6 rule', 2);
+	if (length(f6) != 1) fail('duplicate IPv6 fake-ip6 rule', 1);
+}
 print('PASS: owned LAN/marked-loopback ingress and required policy routes (not full proxy health)\n');

@@ -52,6 +52,14 @@ probe() {
 	v6mode=$(get ipv6_mode) || v6mode=0
 	udp=$(get enable_udp_proxy) || return 2
 	v6udp=$(get enable_v6_udp_proxy) || v6udp=0
+	fakeip_range=$(get fakeip_range) || fakeip_range=0
+	fakeip_range6=$(get fakeip_range6) || fakeip_range6=0
+	router_self_proxy=$(get router_self_proxy) || router_self_proxy=1
+	enable_redirect_dns=$(get enable_redirect_dns) || enable_redirect_dns=1
+	[ -n "$fakeip_range" ] || fakeip_range=0
+	[ -n "$fakeip_range6" ] || fakeip_range6=0
+	[ -n "$router_self_proxy" ] || router_self_proxy=1
+	[ -n "$enable_redirect_dns" ] || enable_redirect_dns=1
 	scope=$("$SCOPE") || { unavailable 'LAN identity unresolved'; return 2; }
 	# nft can render iif as a name even with -n. Bracket its RTM_GETLINK
 	# lookup with identity snapshots; the validator rejects changes/ambiguity.
@@ -75,7 +83,7 @@ probe() {
 	OBSERVED="$before|$scope|$init_before"
 	DIAGNOSTIC=$(printf '{"fw4":%s,"rule4":%s,"route4":%s,"rule6":%s,"route6":%s,"links_before":%s,"links_after":%s}\n' \
 		"$rules" "$rule4" "$route4" "$rule6" "$route6" "$links_before" "$links_after" |
-		"$UCODE" "$CHECK" "$scope" "$mode" "$v6" "$v6mode" "$udp" "$v6udp" 2>&1)
+		"$UCODE" "$CHECK" "$scope" "$mode" "$v6" "$v6mode" "$udp" "$v6udp" "$fakeip_range" "$fakeip_range6" "$router_self_proxy" "$enable_redirect_dns" 2>&1)
 	result=$?
 	printf '%s\n' "$DIAGNOSTIC"
 	return "$result"

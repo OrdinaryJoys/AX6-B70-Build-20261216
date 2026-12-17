@@ -21,6 +21,8 @@ change_dnsmasq() {
 revert_dnsmasq() {
     uci -q set dhcp.@dnsmasq[0].noresolv=0
 }
+# AX6 IPv6 TUN startup guard v1
+# AX6 reload serialization v1
 fw4_has_dns_hijack_rule() {
     :
 }
@@ -77,5 +79,19 @@ if "$GATE" "$TMP/no-v6-reload" > "$TMP/no-v6-reload.log" 2>&1; then
     exit 1
 fi
 grep -Fq 'AX6 TUN reload policy reassert' "$TMP/no-v6-reload.log"
+
+sed '/AX6 IPv6 TUN startup guard v1/d' "$TMP/openclash-good" > "$TMP/no-startup-guard"
+if "$GATE" "$TMP/no-startup-guard" > "$TMP/no-startup-guard.log" 2>&1; then
+    echo 'runtime contract gate accepted missing IPv6 startup guard' >&2
+    exit 1
+fi
+grep -Fq 'AX6 IPv6 TUN startup guard' "$TMP/no-startup-guard.log"
+
+sed '/AX6 reload serialization v1/d' "$TMP/openclash-good" > "$TMP/no-reload-lock"
+if "$GATE" "$TMP/no-reload-lock" > "$TMP/no-reload-lock.log" 2>&1; then
+    echo 'runtime contract gate accepted missing reload lock' >&2
+    exit 1
+fi
+grep -Fq 'AX6 reload serialization' "$TMP/no-reload-lock.log"
 
 echo 'test-openclash-runtime-contract: PASS'

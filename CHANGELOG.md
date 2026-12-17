@@ -14,6 +14,15 @@
 
 ### 变更
 
+- B76: 针对 B75 独立复审 P3 的根因修复：
+  * TUN policy 精确分类（缺失/重复→可修1；table/mask/source/route歧义→2，避免无限重试）；utun缺失→2。
+  * fw-check 新增 IPv4 TUN throw-route 探针与条件性 IPv6 fake-ip6(1887) 探针；
+    fw-health 传递 fakeip_range/fakeip_range6/self-proxy/redirect 配置。
+  * helper v3 在 proxy_throw_route_add 后校验7条 throw routes（弥补上游不聚合返回码）。
+  * 新 startup/reload guards injector：check_core_status IPv6 TUN 策略加 ipv6_enable guard；
+    reload_service 共享 flock 串行化 watchdog/fw4 include/fw-health reload。
+  * 测试补齐：失败路径、throw/fakeip6自动修复、歧义/utun不重试、fakeip6条件反例、
+    重复rule状态化、injector正文漂移/旧版本/guards负例；netns夹具同步。
 - B75: 将 TUN reload policy helper 扩展为 IPv4+IPv6 完整恢复：
   `en_mode=*-tun/*-mix` 也恢复 default dev utun、fwmark 1888 与 throw routes；
   utun 暂缺时告警跳过；injector 校验完整 helper 正文；增加 mock-ip 行为测试。

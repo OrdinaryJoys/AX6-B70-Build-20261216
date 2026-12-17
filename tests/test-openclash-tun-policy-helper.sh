@@ -35,13 +35,14 @@ boot()
 FIXTURE
 python3 "$INJECTOR" apply "$TMP/init" >/dev/null
 python3 "$INJECTOR" check "$TMP/init" >/dev/null
-sed -n '/^# AX6 TUN policy reassert v2 begin$/,/^# AX6 TUN policy reassert v2 end$/p' \
+sed -n '/^# AX6 TUN policy reassert v3 begin$/,/^# AX6 TUN policy reassert v3 end$/p' \
 	"$TMP/init" > "$TMP/helper.sh"
 [ -s "$TMP/helper.sh" ]
 
 cat > "$TMP/run.sh" <<'RUNNER'
 #!/bin/sh
 LOG="$1"
+dups=${MOCK_DUP_RULES:-0}
 LOG_ERROR() { printf 'ERR %s\n' "$*" >> "$LOG"; }
 LOG_WARN() { printf 'WARN %s\n' "$*" >> "$LOG"; }
 pidof() { [ "${MOCK_CLASH:-1}" = 1 ]; }
@@ -49,14 +50,25 @@ ip() {
 	printf 'IP %s\n' "$*" >> "$LOG"
 	case "$*" in
 		"link show utun") [ "${MOCK_UTUN:-1}" = 1 ] ;;
-		"rule del "*) return 1 ;;
-		*" rule del "*) return 1 ;;
+		"route show table 0x162")
+			if [ "${MOCK_MISSING_THROW:-0}" = 1 ]; then
+				printf '%s\n' 'throw 0.0.0.0/8' 'throw 10.0.0.0/8' 'throw 100.64.0.0/10' 'throw 127.0.0.0/8' 'throw 169.254.0.0/16' 'throw 172.16.0.0/12'
+			else
+				printf '%s\n' 'throw 0.0.0.0/8' 'throw 10.0.0.0/8' 'throw 100.64.0.0/10' 'throw 127.0.0.0/8' 'throw 169.254.0.0/16' 'throw 172.16.0.0/12' 'throw 192.168.0.0/16'
+			fi ;;
+		"rule del "*|*" rule del "*)
+			if [ "$dups" -gt 0 ]; then dups=$((dups-1)); return 0; fi
+			return 1 ;;
+		"route replace default dev utun table 0x162")
+			[ "${MOCK_FAIL_V4_ROUTE:-0}" = 1 ] && return 1
+			return 0 ;;
 		*) return 0 ;;
 	esac
 }
 proxy_throw_route_add() { printf 'THROW %s\n' "$*" >> "$LOG"; }
 PROXY_FWMARK=0x162
 PROXY_ROUTE_TABLE=0x162
+PROXY_THROW_NETS='0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16'
 RUNNER
 cat "$TMP/helper.sh" >> "$TMP/run.sh"
 printf '%s\n' 'ax6_reload_reassert_tun_policy' 'echo "RC=$?" >> "$LOG"' >> "$TMP/run.sh"
@@ -72,6 +84,9 @@ run_case() {
 		en_mode_tun="$tun4" ipv6_enable="$v6" ipv6_mode="$v6mode" \
 		fake_ip_range6_enable="$fake6" router_self_proxy="$selfp" \
 		enable_redirect_dns="$redir" en_mode="$mode" \
+		MOCK_FAIL_V4_ROUTE="${MOCK_FAIL_V4_ROUTE:-0}" \
+		MOCK_MISSING_THROW="${MOCK_MISSING_THROW:-0}" \
+		MOCK_DUP_RULES="${MOCK_DUP_RULES:-0}" \
 		fakeip_range='198.18.0.0/16' fakeip_range6='fdfe:dcba:9876::1/64' \
 		"$TMP/run.sh" "$LOG"
 }
@@ -140,5 +155,38 @@ has noop 'RC=0'
 lacks noop 'IP '
 lacks noop 'WARN '
 lacks noop 'ERR '
+
+# fake-ip6 rule condition false (redir-host, redirect=2): no 1887 rule.
+run_case fake6-off 1 1 '' 1 3 1 0 2 redir-host
+has fake6-off 'IP -6 route replace default dev utun table 0x162'
+lacks fake6-off '1887'
+lacks fake6-off 'ERR '
+
+# fake-ip6 rule condition true via redirect_dns!=2 and en_mode=fake-ip.
+run_case fake6-on 1 1 '' 1 3 1 0 1 fake-ip
+has fake6-on 'IP -6 rule add iif lo to fdfe:dcba:9876::1/64 lookup 0x162 pref 1887'
+lacks fake6-on 'ERR '
+
+# IPv4 route failure: rc1, no IPv6 writes.
+MOCK_FAIL_V4_ROUTE=1 run_case failv4 1 1 1 1 3 0 0 1 fake-ip
+has failv4 'ERR AX6 TUN policy: IPv4 route restore failed'
+has failv4 'RC=1'
+lacks failv4 'IP -6'
+lacks failv4 'THROW '
+MOCK_FAIL_V4_ROUTE=0
+
+# Partial throw-route failure is caught (upstream helper returns success).
+MOCK_MISSING_THROW=1 run_case missingthrow 1 1 1 0 0 0 0 1 fake-ip
+has missingthrow 'ERR AX6 TUN policy: IPv4 throw routes restore incomplete'
+has missingthrow 'RC=1'
+lacks missingthrow 'IP -6'
+MOCK_MISSING_THROW=0
+
+# One duplicate exact fwmark rule: del loop retries then adds exactly one.
+MOCK_DUP_RULES=1 run_case duprules 1 1 1 0 0 0 0 1 fake-ip
+has duprules 'RC=0'
+test "$(grep -Fc 'IP rule del fwmark 0x162 table 0x162' "$TMP/duprules.log")" -eq 2
+test "$(grep -Fc 'IP rule add fwmark 0x162 table 0x162 pref 1888' "$TMP/duprules.log")" -eq 1
+MOCK_DUP_RULES=0
 
 echo "test-openclash-tun-policy-helper: PASS"

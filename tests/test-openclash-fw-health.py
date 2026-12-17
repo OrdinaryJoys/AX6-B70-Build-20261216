@@ -25,13 +25,17 @@ def match(key, value):
     return {'match': {'op': '==', 'left': left, 'right': value}}
 
 
-def fixture(mode='fake-ip', v6='1', v6mode='3', udp='1', v6udp='0'):
-    args = [IDENTITY, mode, v6, v6mode, udp, v6udp]
+def fixture(mode='fake-ip', v6='1', v6mode='3', udp='1', v6udp='0',
+            fakeip_range='198.18.0.1/16', fakeip_range6='fdfe:dcba:9876::1/64',
+            router_self_proxy='1', enable_redirect_dns='1'):
+    args = [IDENTITY, mode, v6, v6mode, udp, v6udp, fakeip_range, fakeip_range6,
+            router_self_proxy, enable_redirect_dns]
     tun, mixed = mode.endswith('-tun'), mode.endswith('-mix')
     mark4 = tun or mixed or udp == '1' or mode == 'fake-ip'
     mark6 = v6 == '1' and (v6udp == '1' or v6mode != '1')
     data = {'fw4': {'nftables': []}, 'rule4': [], 'rule6': [], 'route4': [], 'route6': []}
-    data['links_before'] = [{'ifname': 'lo', 'ifindex': 1}, {'ifname': 'br-lan', 'ifindex': 12}, {'ifname': 'wan', 'ifindex': 13}]
+    data['links_before'] = [{'ifname': 'lo', 'ifindex': 1}, {'ifname': 'br-lan', 'ifindex': 12},
+                            {'ifname': 'wan', 'ifindex': 13}, {'ifname': 'utun', 'ifindex': 16}]
     data['links_after'] = copy.deepcopy(data['links_before'])
     items = data['fw4']['nftables']
     for name, kind in [('dstnat', 'nat'), ('mangle_prerouting', 'filter')]:
@@ -61,8 +65,19 @@ def fixture(mode='fake-ip', v6='1', v6mode='3', udp='1', v6udp='0'):
             data[f'rule{family}'] = [{'priority': 1888, 'src': 'all', 'fwmark': '0x162', 'table': '354'}]
             data[f'route{family}'] = [{'dst': 'default', 'dev': 'utun'} if tunnel else {'dst': 'default', 'dev': 'lo', 'type': 'local'}]
             data[f'route{family}'][0]['table'] = 354
+    # B76: IPv4 TUN throw routes and conditional IPv6 fake-ip6 1887 rule.
+    if tun or mixed:
+        for cidr in ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
+                     '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16'):
+            data['route4'].append({'type': 'throw', 'dst': cidr, 'table': 354})
+    base_mode = 'fake-ip' if mode.startswith('fake-ip') else 'redir-host'
+    fake6 = fakeip_range6 not in ('', '0')
+    if v6 == '1' and v6mode in ('2', '3') and fake6 and (
+            router_self_proxy == '1' or (enable_redirect_dns != '2' and base_mode == 'fake-ip')):
+        dst, plen = fakeip_range6.split('/')
+        data['rule6'].append({'priority': 1887, 'src': 'all', 'dst': dst, 'dstlen': int(plen),
+                              'iif': 'lo', 'table': '354'})
     return args, data
-
 
 def entries(data):
     return [item['rule'] for item in data['fw4']['nftables'] if 'rule' in item and item['rule']['chain'] in ('dstnat', 'mangle_prerouting')]
@@ -197,13 +212,14 @@ class Validator(unittest.TestCase):
                 else:
                     routes.append({'dst': 'default', 'table': 354, 'gateway': '192.0.2.1', 'dev': 'wan'})
                 with self.subTest(family=family, mutation=mutation):
-                    self.check(args, data, 1)
+                    expected = 2 if family == 6 and mutation not in ('absent', 'duplicate') else 1
+                    self.check(args, data, expected)
 
     def test_json_and_argument_errors(self):
         args, data = fixture()
         for raw in ('', '{', '{}', '[]', '{"fw4":{"nftables":[]},"rule4":null}'):
             self.check(args, raw, 2)
-        for index, value in ((0, 'iifname "wan"; flush ruleset'), (1, 'unknown'), (2, ''), (3, '9'), (4, 'yes'), (5, '')):
+        for index, value in ((0, 'iifname "wan"; flush ruleset'), (1, 'unknown'), (2, ''), (3, '9'), (4, 'yes'), (5, ''), (6, 'bad'), (7, 'bad'), (8, '9'), (9, '9')):
             changed = args[:]
             changed[index] = value
             self.check(changed, data, 2)
@@ -247,7 +263,7 @@ class Watchdog(unittest.TestCase):
         self.write('uptime', '1000.00 900.00\n')
         self.write('config', 'config openclash\n')
         self.write('scope', IDENTITY + '\n')
-        self.write('settings', json.dumps(dict(zip(('enable', 'en_mode', 'ipv6_enable', 'ipv6_mode', 'enable_udp_proxy', 'enable_v6_udp_proxy'), ('1', 'fake-ip', '1', '3', '1', '0')))))
+        self.write('settings', json.dumps(dict(zip(('enable', 'en_mode', 'ipv6_enable', 'ipv6_mode', 'enable_udp_proxy', 'enable_v6_udp_proxy', 'fakeip_range', 'fakeip_range6', 'router_self_proxy', 'enable_redirect_dns'), ('1', 'fake-ip', '1', '3', '1', '0', '198.18.0.1/16', 'fdfe:dcba:9876::1/64', '1', '1')))))
         self.write('snapshot', json.dumps(fixture()[1]))
         self.script('uci', '''import json,os,pathlib,sys
 p=pathlib.Path(os.environ['MOCK_ROOT'])
@@ -335,6 +351,43 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
                 self.assertEqual((self.root / 'reloads').read_text(), 'reload manual\n')
                 self.tearDown()
                 self.setUp()
+
+    def _assert_auto_repaired(self, mode, mutate):
+        args, data = fixture(mode)
+        mutate(data)
+        self.write('snapshot', json.dumps(data))
+        self.write('repaired', json.dumps(fixture(mode)[1]))
+        settings = json.loads((self.root / 'settings').read_text())
+        settings['en_mode'] = mode
+        self.write('settings', json.dumps(settings))
+        self.run_watch()
+        self.assertEqual((self.root / 'reloads').read_text(), 'reload manual\n')
+
+    def test_missing_tun_throw_route_is_auto_repaired(self):
+        def drop_throw(data):
+            data['route4'] = [r for r in data['route4'] if not
+                              (r.get('type') == 'throw' and r.get('dst') == '10.0.0.0/8')]
+        self._assert_auto_repaired('fake-ip-tun', drop_throw)
+
+    def test_missing_fakeip6_rule_is_auto_repaired(self):
+        def drop_1887(data):
+            data['rule6'] = [r for r in data['rule6'] if r.get('priority') != 1887]
+        self._assert_auto_repaired('fake-ip', drop_1887)
+
+    def test_ambiguous_tun_policy_not_auto_repaired(self):
+        args, data = fixture()
+        data['rule6'][0]['table'] = '162'
+        self.write('snapshot', json.dumps(data))
+        self.run_watch(2)
+        self.no_reload()
+
+    def test_utun_missing_not_auto_repaired(self):
+        args, data = fixture()
+        for key in ('links_before', 'links_after'):
+            data[key] = [l for l in data[key] if l['ifname'] != 'utun']
+        self.write('snapshot', json.dumps(data))
+        self.run_watch(2)
+        self.no_reload()
 
     def no_reload(self):
         self.assertFalse((self.root / 'reloads').exists())

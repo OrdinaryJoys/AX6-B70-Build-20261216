@@ -29,6 +29,8 @@ require_fixed "AX6 ZeroTier self-proxy bypass hook" '/usr/bin/ax6-openclash-zero
 require_fixed "AX6 ROM core copy-up guard" '# AX6: avoid copying the immutable ROM core into overlayfs for metadata-only changes.'
 require_fixed "resolved core ownership probe" 'ls -ln "$meta_core_path"'
 require_fixed "AX6 TUN reload policy reassert" 'ax6_reload_reassert_tun_policy'
+require_fixed "AX6 IPv6 TUN startup guard" 'AX6 IPv6 TUN startup guard v1'
+require_fixed "AX6 reload serialization" 'AX6 reload serialization v1'
 
 # shellcheck disable=SC2016 # Match upstream's literal shell expression.
 local_upstream_count="$(grep -Fc 'uci -q add_list dhcp.@dnsmasq[0].server=127.0.0.1#"$dns_port"' "$init_script")"

@@ -15,10 +15,11 @@ import re
 import sys
 import tempfile
 
-BEGIN = "# AX6 TUN policy reassert v2 begin"
-END = "# AX6 TUN policy reassert v2 end"
+BEGIN = "# AX6 TUN policy reassert v3 begin"
+END = "# AX6 TUN policy reassert v3 end"
 OLD_HELPER = "ax6_reload_reassert_ipv6_tun_policy"
-HELPER = '''# AX6 TUN policy reassert v2 begin
+OLD_V2_MARKER = "# AX6 TUN policy reassert v2 begin"
+HELPER = '''# AX6 TUN policy reassert v3 begin
 # AX6 R-11 v2 reload_service calls revert_firewall (which deletes IPv4/IPv6
 # TUN policy state) and then set_firewall (which only re-adds nft rules).
 # Reassert TUN policy after every firewall/manual reload:
@@ -51,6 +52,17 @@ ax6_reload_reassert_tun_policy()
          LOG_ERROR "AX6 TUN policy: IPv4 throw routes restore failed"
          return 1
       }
+      local ax6_throw_dump ax6_cidr ax6_fakeprefix ax6_missing_throw=0
+      ax6_throw_dump=$(ip route show table "$PROXY_ROUTE_TABLE" 2>/dev/null)
+      ax6_fakeprefix=$(echo "$fakeip_range" | cut -d/ -f1 | cut -d. -f1,2)
+      for ax6_cidr in $PROXY_THROW_NETS; do
+         [ "$(echo "$ax6_cidr" | cut -d. -f1,2)" = "$ax6_fakeprefix" ] && continue
+         printf '%s\n' "$ax6_throw_dump" | grep -Fq "throw $ax6_cidr" || ax6_missing_throw=1
+      done
+      [ "$ax6_missing_throw" = 0 ] || {
+         LOG_ERROR "AX6 TUN policy: IPv4 throw routes restore incomplete"
+         return 1
+      }
    fi
    if [ "$need6" = 1 ]; then
       ip -6 route replace default dev utun table "$PROXY_ROUTE_TABLE" || {
@@ -72,7 +84,7 @@ ax6_reload_reassert_tun_policy()
    fi
    return 0
 }
-# AX6 TUN policy reassert v2 end
+# AX6 TUN policy reassert v3 end
 
 '''
 ANCHOR = "reload_service()\n{\n   get_config\n"
@@ -104,8 +116,8 @@ def check(text):
         die("inject-openclash-tun: helper body missing/drifted (exact-text check)")
     if text.count("ax6_reload_reassert_tun_policy()\n{") != 1:
         die("inject-openclash-tun: helper function missing/duplicated")
-    if OLD_HELPER in text:
-        die("inject-openclash-tun: old v1 IPv6-only helper is present; refusing mixed helpers")
+    if OLD_HELPER in text or OLD_V2_MARKER in text:
+        die("inject-openclash-tun: older helper (v1/v2) is present; refusing mixed helpers")
     start, body_start, end = reload_span(text)
     body = text[body_start:end]
     if body.count(APPLY_LINE) != 2:
@@ -120,8 +132,8 @@ def check(text):
 
 
 def apply(text):
-    if OLD_HELPER in text:
-        die("inject-openclash-tun: old v1 IPv6-only helper is present; build from an unpatched init")
+    if OLD_HELPER in text or OLD_V2_MARKER in text:
+        die("inject-openclash-tun: older helper (v1/v2) is present; build from an unpatched init")
     if BEGIN in text:
         check(text)
         return text
