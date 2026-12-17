@@ -87,7 +87,7 @@ ax6_reload_reassert_tun_policy()
 # AX6 TUN policy reassert v3 end
 
 '''
-ANCHOR = "reload_service()\n{\n   get_config\n"
+RELOAD_HEADER = "reload_service()\n{\n"
 APPLY_LINE = "      ax6_proxy_apply_firewall || return $?\n"
 CALL_LINE = "      ax6_reload_reassert_tun_policy || return $?\n"
 
@@ -98,8 +98,8 @@ def die(msg):
 
 
 def reload_span(text):
-    if text.count(ANCHOR) != 1:
-        die("inject-openclash-tun: reload_service anchor absent/changed")
+    if text.count(RELOAD_HEADER) != 1:
+        die("inject-openclash-tun: reload_service header absent/changed")
     m = re.search(r"^reload_service\(\)\n\{\n", text, re.M)
     if not m:
         die("inject-openclash-tun: reload_service header absent")

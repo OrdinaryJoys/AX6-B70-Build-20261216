@@ -216,7 +216,7 @@ class Validator(unittest.TestCase):
                 else:
                     routes.append({'dst': 'default', 'table': 354, 'gateway': '192.0.2.1', 'dev': 'wan'})
                 with self.subTest(family=family, mutation=mutation):
-                    removable = mutation in ('absent', 'priority') or (family == 6 and mutation in ('duplicate', 'route'))
+                    removable = mutation in ('absent', 'priority', 'duplicate') or (family == 6 and mutation == 'route')
                     self.check(args, data, 1 if removable else 2)
 
     def test_json_and_argument_errors(self):
@@ -272,6 +272,18 @@ class Validator(unittest.TestCase):
         args, data = fixture()
         data['rule6'][1]['not'] = None
         self.check(args, data, 2)
+
+    def test_nontun_duplicate_limit(self):
+        args, data = fixture()
+        data['rule4'] = [data['rule4'][0], data['rule4'][0], data['rule4'][0]]
+        self.check(args, data, 2)
+
+    def test_fakeip6_mapped_and_zone_rejected(self):
+        args, data = fixture()
+        for value in ('::ffff:192.0.2.1/128', 'fe80::1%eth0/64'):
+            changed = args[:]
+            changed[7] = value
+            self.check(changed, data, 2)
 
     def test_single_wrong_tun_route_is_repairable(self):
         args, data = fixture('fake-ip-tun')

@@ -57,6 +57,12 @@ test "$(grep -Fc '# AX6 reload serialization v1' "$TMP/target")" -eq 1
 test "$(grep -Fc '# AX6 effective state v1' "$TMP/target")" -eq 1
 grep -Fq 'ax6_publish_effective_state()' "$TMP/target"
 grep -Fq '   ax6_publish_effective_state' "$TMP/target"
+test "$(grep -Fc 'ax6_publish_effective_state' "$TMP/target")" -eq 2
+# Lock must be acquired before get_config so state publication happens under the lock.
+rline=$(grep -nF 'reload_service()' "$TMP/target" | cut -d: -f1 | head -1)
+lline=$(grep -nF '# AX6 reload serialization v1' "$TMP/target" | cut -d: -f1 | head -1)
+gline=$(awk -v start="$rline" 'NR > start && $0 == "   get_config" { print NR; exit }' "$TMP/target")
+[ -n "$gline" ] && [ "$lline" -lt "$gline" ]
 grep -Fq 'if [ -n "$en_mode_tun" ] || { [ "$ipv6_enable" = "1" ] && { [ "$ipv6_mode" -eq 2 ] || [ "$ipv6_mode" -eq 3 ]; }; }; then' "$TMP/target"
 grep -Fq 'if [ "$ipv6_enable" = "1" ] && { [ "$ipv6_mode" -eq 2 ] || [ "$ipv6_mode" -eq 3 ]; }; then' "$TMP/target"
 grep -Fq 'exec 9>>/tmp/ax6-openclash-reload.lock' "$TMP/target"

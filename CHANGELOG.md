@@ -14,6 +14,13 @@
 
 ### 变更
 
+- B79（P1 第二轮残余修复）：
+  * reload flock 移到 get_config 之前（reload_service 顶部），state 发布在锁内；
+    v6 injector 改为仅按 reload_service header 定位，兼容锁块在 get_config 前；
+  * non-TUN duplicate<=2 归可修1（revert_firewall 两次无pref del可清2条），>2→2；
+    fw-check 注释同步；
+  * tests：35 fw-health tests（duplicate limit、mapped/zone canonical rejection）；
+    guard测试断言 lock 在 get_config 之前/state调用2次；v6/guard 两种注入顺序 PASS。
 - B78（P1 残余清理）：
   * init get_config 末尾发布 effective state（/tmp/ax6-openclash-effective.state）：
     raw en_mode、YAML/@overwrite 解析后的 fakeip_range/6、fake_ip_range6_enable 等；

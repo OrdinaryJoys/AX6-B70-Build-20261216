@@ -85,11 +85,10 @@ LOCK_BLOCK = '''   # AX6 reload serialization v1: serialize watchdog / fw4 inclu
          sleep 1
       done
    fi
-   ax6_publish_effective_state
 '''
 
 
-NEW_RELOAD_HEAD = RELOAD_HEAD + LOCK_BLOCK
+NEW_RELOAD_HEAD = "reload_service()\n{\n" + LOCK_BLOCK + "   get_config\n"
 
 
 def die(msg):
@@ -112,6 +111,8 @@ def check(text):
         die("inject-startup-guards: locked reload_service header missing/duplicated")
     if text.count(STATE_MARKER) != 1 or text.count(STATE_FN) != 1:
         die("inject-startup-guards: effective state publisher missing/duplicated")
+    if text.count("ax6_publish_effective_state") != 2:
+        die("inject-startup-guards: effective state publisher must be defined once and called from get_config once")
     if text.count(GET_CONFIG_HEAD) != 1 or text.count(NEW_GET_CONFIG_END) != 1:
         die("inject-startup-guards: get_config state anchor missing/duplicated")
     if text.count(GET_CONFIG_END):
@@ -130,7 +131,7 @@ def apply(text):
     if text.count(GET_CONFIG_HEAD) != 1 or text.count(GET_CONFIG_END) != 1:
         die("inject-startup-guards: get_config state anchors missing/ambiguous")
     out = text.replace(OLD_OUTER, NEW_OUTER, 1).replace(OLD_INNER, NEW_INNER, 1)
-    out = out.replace(RELOAD_HEAD, RELOAD_HEAD + LOCK_BLOCK, 1)
+    out = out.replace(RELOAD_HEAD, "reload_service()\n{\n" + LOCK_BLOCK + "   get_config\n", 1)
     out = out.replace(GET_CONFIG_HEAD, STATE_FN + GET_CONFIG_HEAD, 1)
     out = out.replace(GET_CONFIG_END, NEW_GET_CONFIG_END, 1)
     check(out)

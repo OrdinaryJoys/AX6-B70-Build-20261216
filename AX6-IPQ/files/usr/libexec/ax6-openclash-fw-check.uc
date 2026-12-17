@@ -204,8 +204,9 @@ function preferred_priority(family, tunnel, rule) {
 function policy(family, needed, tunnel) {
 	if (!needed) return;
 	// TUN policy is restored by the synchronous reload helper. Missing or
-	// exactly-duplicated fwmark rules are repairable (status 1); truly
-	// ambiguous rules/routes are status 2 so fw-health does not loop reloads.
+	// duplicate fwmark rules are repairable there (status 1), as are <=2
+	// non-TUN duplicates (revert_firewall runs two unprefixed ip rule dels);
+	// truly ambiguous rules/routes are status 2 so fw-health does not loop reloads.
 	let rules = filter(data[`rule${family}`], r => number(r.fwmark) == 354);
 	let exact = filter(rules, r => number(r.table) == 354 &&
 		(r.fwmask == null || number(r.fwmask) == 4294967295) &&
@@ -216,7 +217,11 @@ function policy(family, needed, tunnel) {
 	if (length(exact) != length(rules)) fail(`ambiguous IPv${family} ${what_rule} mark rule`, 2);
 	let preferred = filter(rules, r => preferred_priority(family, tunnel, r));
 	if (length(preferred) != length(rules)) fail(`IPv${family} ${what_rule} mark rule priority misplaced`, 1);
-	if (length(rules) != 1) fail(`duplicate IPv${family} ${what_rule} mark rule`, tunnel ? 1 : 2);
+	if (length(rules) != 1) {
+		if (tunnel) fail(`duplicate IPv${family} ${what_rule} mark rule`, 1);
+		if (length(rules) <= 2) fail(`duplicate IPv${family} ${what_rule} mark rule (repairable <=2)`, 1);
+		fail(`duplicate IPv${family} ${what_rule} mark rule`, 2);
+	}
 	let defaults = filter(data[`route${family}`], r => number(r.table) == 354 && r.dst == 'default');
 	let routes = filter(defaults, r =>
 		r.dev == (tunnel ? 'utun' : 'lo') && (tunnel ? !r.type || r.type == 'unicast' : r.type == 'local') &&
