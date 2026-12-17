@@ -197,7 +197,7 @@ function canonical_ipv6(value) {
 function preferred_priority(family, tunnel, rule) {
 	let p = number(rule.priority);
 	if (p == null) return false;
-	if (tunnel || family == 6) return p == 1888;
+	if (tunnel) return p == 1888;
 	return p > 0 && p < 32766;
 }
 
@@ -263,7 +263,7 @@ if (v6 == '1' && (v6mode == '2' || v6mode == '3') && fake6_enabled &&
 	let f6 = filter(data.rule6, r => number(r.priority) == 1887);
 	if (length(f6) == 0) fail('missing IPv6 fake-ip6 rule', 1);
 	let good = filter(f6, r => number(r.table) == 354 && r.iif == 'lo' && canonical_ipv6(r.dst) == dst &&
-		number(r.dstlen) == plen && (!r.src || r.src == 'all') && !r.fwmark && !r.oif && !('not' in r));
+		(r.dstlen == null ? 128 : number(r.dstlen)) == plen && (!r.src || r.src == 'all') && !r.fwmark && !r.oif && !('not' in r));
 	if (length(good) != length(f6)) fail('ambiguous IPv6 fake-ip6 rule', 2);
 	if (length(f6) != 1) fail('duplicate IPv6 fake-ip6 rule', 1);
 }

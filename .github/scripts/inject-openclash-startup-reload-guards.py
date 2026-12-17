@@ -85,6 +85,7 @@ LOCK_BLOCK = '''   # AX6 reload serialization v1: serialize watchdog / fw4 inclu
          sleep 1
       done
    fi
+   ax6_publish_effective_state
 '''
 
 

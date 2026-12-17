@@ -87,10 +87,10 @@ table inet fw4 {
                     for family in (4, 6):
                         # Only fixture-owned rule/table in this namespace.
                         rules = json.loads(ns('ip', '-j', f'-{family}', 'rule', 'show'))
-                        owned = [rule for rule in rules if rule.get('priority') == 1888]
+                        owned = [rule for rule in rules if rule.get('fwmark') == '0x162' and str(rule.get('table')) == '354']
                         if owned:
-                            assert len(owned) == 1 and owned[0].get('fwmark') == '0x162' and str(owned[0].get('table')) == '354', owned
-                            ns('ip', f'-{family}', 'rule', 'del', 'priority', '1888', 'fwmark', '0x162', 'lookup', '0x162')
+                            assert len(owned) == 1, owned
+                            ns('ip', f'-{family}', 'rule', 'del', 'priority', str(owned[0]['priority']), 'fwmark', '0x162', 'lookup', '0x162')
                         owned7 = [rule for rule in rules if rule.get('priority') == 1887]
                         if owned7:
                             assert len(owned7) == 1 and str(owned7[0].get('table')) == '354', owned7
@@ -102,8 +102,8 @@ table inet fw4 {
                         if any(str(route.get('table')) in ('354', '0x162') for route in routes):
                             ns('ip', f'-{family}', 'route', 'flush', 'table', '0x162')
                         if family == 4 or v6mode != 1:
-                            ns('ip', f'-{family}', 'rule', 'add', 'priority', '1888', 'fwmark', '0x162', 'lookup', '0x162')
                             tunnel = tun or mixed if family == 4 else v6mode in (2, 3)
+                            ns('ip', f'-{family}', 'rule', 'add', 'priority', '1888' if tunnel else '32765', 'fwmark', '0x162', 'lookup', '0x162')
                             ns('ip', f'-{family}', 'route', 'add', *(['default', 'dev', 'utun'] if tunnel else ['local', 'default', 'dev', 'lo']), 'table', '0x162')
                             if family == 6 and v6mode in (2, 3):
                                 ns('ip', '-6', 'rule', 'add', 'priority', '1887', 'iif', 'lo',

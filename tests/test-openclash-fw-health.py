@@ -62,7 +62,7 @@ def fixture(mode='fake-ip', v6='1', v6mode='3', udp='1', v6udp='0',
         add('openclash_mangle_v6', 'mangle_prerouting', 'ipv6', None)
     for family, needed, tunnel in ((4, mark4, tun or mixed), (6, mark6, v6mode in ('2', '3'))):
         if needed:
-            data[f'rule{family}'] = [{'priority': 1888, 'src': 'all', 'fwmark': '0x162', 'table': '354'}]
+            data[f'rule{family}'] = [{'priority': 1888 if tunnel else 32765, 'src': 'all', 'fwmark': '0x162', 'table': '354'}]
             data[f'route{family}'] = [{'dst': 'default', 'dev': 'utun'} if tunnel else {'dst': 'default', 'dev': 'lo', 'type': 'local'}]
             data[f'route{family}'][0]['table'] = 354
     # B76: IPv4 TUN throw routes and conditional IPv6 fake-ip6 1887 rule.
@@ -262,7 +262,7 @@ class Validator(unittest.TestCase):
         bare = args[:]
         bare[7] = 'fdfe:dcba:9876::1'
         bare_data = copy.deepcopy(data)
-        bare_data['rule6'][1]['dstlen'] = 128
+        bare_data['rule6'][1].pop('dstlen', None)
         self.check(bare, bare_data)
         wrong = args[:]
         wrong[7] = 'fdfe:dcba:9876:2::1/64'
