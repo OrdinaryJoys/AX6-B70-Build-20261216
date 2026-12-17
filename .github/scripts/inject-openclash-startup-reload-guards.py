@@ -42,7 +42,7 @@ LOCK_BLOCK = '''   # AX6 reload serialization v1: serialize watchdog / fw4 inclu
 '''
 
 
-NEW_RELOAD_HEAD = "reload_service()\n{\n" + LOCK_BLOCK + "   get_config\n"
+NEW_RELOAD_HEAD = RELOAD_HEAD + LOCK_BLOCK
 
 
 def die(msg):
@@ -75,7 +75,7 @@ def apply(text):
     if text.count(RELOAD_HEAD) != 1:
         die("inject-startup-guards: reload_service header anchor missing/ambiguous")
     out = text.replace(OLD_OUTER, NEW_OUTER, 1).replace(OLD_INNER, NEW_INNER, 1)
-    out = out.replace(RELOAD_HEAD, "reload_service()\n{\n" + LOCK_BLOCK + "   get_config\n", 1)
+    out = out.replace(RELOAD_HEAD, RELOAD_HEAD + LOCK_BLOCK, 1)
     check(out)
     return out
 
