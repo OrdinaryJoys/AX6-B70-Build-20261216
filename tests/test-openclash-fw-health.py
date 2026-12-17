@@ -293,7 +293,7 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
 ''')
         (self.bin / 'ucode').write_text('#!/bin/sh\nexec ' + shlex.join(UCODE) + ' "$@"\n')
         (self.bin / 'ucode').chmod(0o755)
-        markers = ['# AX6 proxy ingress scope v1 begin', 'ax6_proxy_apply_firewall() { :; }', '# AX6 DNS ingress scope v1 begin', '# AX6 R-11 v2', '# ax6-openclash-zerotier-bypass', '# avoid copying the immutable ROM core', '# "${AX6_FW_HEALTH_BIN:-/usr/sbin/ax6-openclash-fw-health}" --probe']
+        markers = ['# AX6 proxy ingress scope v1 begin', 'ax6_proxy_apply_firewall() { :; }', '# AX6 DNS ingress scope v1 begin', '# AX6 R-11 v2', '# ax6-openclash-zerotier-bypass', '# avoid copying the immutable ROM core', 'ax6_reload_reassert_tun_policy', '# "${AX6_FW_HEALTH_BIN:-/usr/sbin/ax6-openclash-fw-health}" --probe']
         self.write('init', '#!/bin/sh\n' + '\n'.join(markers) + '\nf() {\n' + '      ax6_proxy_apply_firewall || return $?\n' * 4 + '}\n' + '''printf '%s\\n' "$*" >> "$MOCK_ROOT/reloads"
 [ ! -f "$MOCK_ROOT/reload-fail" ] || exit 1
 [ ! -f "$MOCK_ROOT/repaired" ] || cp "$MOCK_ROOT/repaired" "$MOCK_ROOT/snapshot"
@@ -321,12 +321,17 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
         data['fw4']['nftables'].remove(next(item for item in data['fw4']['nftables'] if item.get('rule') in entries(data)))
         self.write('snapshot', json.dumps(data))
 
-    def test_missing_tun_route_is_not_auto_repaired(self):
-        args, data = fixture()
-        data['route6'].clear()
-        self.write('snapshot', json.dumps(data))
-        self.run_watch(2)
-        self.no_reload()
+    def test_missing_tun_policy_is_auto_repaired(self):
+        for mode, family in (('fake-ip', 'route6'), ('fake-ip-tun', 'route4')):
+            with self.subTest(mode=mode, family=family):
+                args, data = fixture(mode)
+                data[family].clear()
+                self.write('snapshot', json.dumps(data))
+                self.write('repaired', json.dumps(fixture(mode)[1]))
+                self.run_watch()
+                self.assertEqual((self.root / 'reloads').read_text(), 'reload manual\n')
+                self.tearDown()
+                self.setUp()
 
     def no_reload(self):
         self.assertFalse((self.root / 'reloads').exists())

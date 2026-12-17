@@ -25,7 +25,7 @@ fw4_has_dns_hijack_rule() {
     :
 }
 /usr/bin/ax6-openclash-zerotier-bypass --apply
-ax6_reload_reassert_ipv6_tun_policy()
+ax6_reload_reassert_tun_policy()
 {
    :
 }
@@ -71,7 +71,7 @@ if "$GATE" "$TMP/unconditional-core-chown" > "$TMP/unconditional-core-chown.log"
 fi
 grep -Fq 'unconditional start_run_core chown' "$TMP/unconditional-core-chown.log"
 
-sed '/ax6_reload_reassert_ipv6_tun_policy/d' "$TMP/openclash-good" > "$TMP/no-v6-reload"
+sed '/ax6_reload_reassert_tun_policy/d' "$TMP/openclash-good" > "$TMP/no-v6-reload"
 if "$GATE" "$TMP/no-v6-reload" > "$TMP/no-v6-reload.log" 2>&1; then
     echo 'runtime contract gate accepted missing IPv6 TUN reload helper' >&2
     exit 1

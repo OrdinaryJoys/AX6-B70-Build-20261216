@@ -57,15 +57,15 @@ python3 "$HELPER" apply "$TMP/target"
 python3 "$HELPER" check "$TMP/target"
 
 # Exactly one helper definition/call pair in each reload branch.
-test "$(grep -Fc '# AX6 IPv6 TUN policy reassert v1 begin' "$TMP/target")" -eq 1
-test "$(grep -Fc '# AX6 IPv6 TUN policy reassert v1 end' "$TMP/target")" -eq 1
-test "$(grep -Fc 'ax6_reload_reassert_ipv6_tun_policy()' "$TMP/target")" -eq 1
-test "$(grep -Fc '      ax6_reload_reassert_ipv6_tun_policy || return $?' "$TMP/target")" -eq 2
+test "$(grep -Fc '# AX6 TUN policy reassert v2 begin' "$TMP/target")" -eq 1
+test "$(grep -Fc '# AX6 TUN policy reassert v2 end' "$TMP/target")" -eq 1
+test "$(grep -Fc 'ax6_reload_reassert_tun_policy()' "$TMP/target")" -eq 1
+test "$(grep -Fc '      ax6_reload_reassert_tun_policy || return $?' "$TMP/target")" -eq 2
 test "$(grep -Fc '      ax6_proxy_apply_firewall || return $?' "$TMP/target")" -eq "$before_apply"
 sh -n "$TMP/target"
 
 # Helper definition must precede reload_service().
-helper_line=$(grep -nF 'ax6_reload_reassert_ipv6_tun_policy()' "$TMP/target" | cut -d: -f1 | head -1)
+helper_line=$(grep -nF 'ax6_reload_reassert_tun_policy()' "$TMP/target" | cut -d: -f1 | head -1)
 reload_line=$(grep -nF 'reload_service()' "$TMP/target" | cut -d: -f1 | head -1)
 [ "$helper_line" -lt "$reload_line" ]
 
@@ -102,7 +102,7 @@ cmp -s "$TMP/drift-fn" "$TMP/drift-fn-expected" || {
 }
 
 # Partial marker without helper body must fail check and must not be accepted.
-sed 's/^reload_service()$/# AX6 IPv6 TUN policy reassert v1 begin\nreload_service()/' \
+sed 's/^reload_service()$/# AX6 TUN policy reassert v2 begin\nreload_service()/' \
 	"$TMP/upstream" > "$TMP/partial"
 if python3 "$HELPER" check "$TMP/partial" >/dev/null 2>&1; then
 	echo "test-openclash-v6: partial marker unexpectedly passed check" >&2

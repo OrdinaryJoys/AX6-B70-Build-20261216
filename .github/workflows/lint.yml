@@ -160,6 +160,7 @@ jobs:
           sh tests/test-router-restore-preflight.sh
           sh tests/test-openclash-runtime-contract.sh
           sh tests/test-openclash-v6-tun-reload-fix.sh
+          sh tests/test-openclash-tun-policy-helper.sh
           sh tests/test-openclash-rom-core-guard.sh
           sh tests/test-openclash-keep-policy.sh
           sh tests/test-device-manifest.sh
@@ -302,6 +303,8 @@ jobs:
           sh .github/scripts/inject-openclash-r11-reload-fix.sh "$testdir/openclash"
           python3 .github/scripts/inject-openclash-dns-scope.py apply "$testdir/openclash"
           python3 .github/scripts/inject-openclash-proxy-scope.py apply "$testdir/openclash"
+          python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py apply "$testdir/openclash"
+          python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$testdir/openclash"
           AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-proxy-scope.py "$testdir/openclash"
           python3 tests/test-openclash-dns-scope.py "$testdir/openclash"
           AX6_TEST_INIT="$testdir/openclash" AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-fw-health.py

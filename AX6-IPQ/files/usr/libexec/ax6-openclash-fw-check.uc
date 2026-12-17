@@ -141,15 +141,15 @@ function policy(family, needed, tunnel) {
 	if (length(rules) != 1 || number(rules[0].table) != 354 ||
 		(rules[0].fwmask != null && number(rules[0].fwmask) != 4294967295) ||
 		(rules[0].src && rules[0].src != 'all') || rules[0].dst || rules[0].iif || rules[0].oif || rules[0].not)
-		// TUN routes/rules belong to upstream check_core_status, not the
-		// synchronous manual set_firewall path. Do not pretend it repairs them.
-		fail(`missing/ambiguous IPv${family} mark rule`, tunnel ? 2 : 1);
+		// TUN policy is restored by the synchronous reload helper, so a missing
+		// TUN rule/route is repairable via reload manual (status 1).
+		fail(`missing/ambiguous IPv${family} mark rule`, 1);
 	let defaults = filter(data[`route${family}`], r => number(r.table) == 354 && r.dst == 'default');
 	let routes = filter(defaults, r =>
 		r.dev == (tunnel ? 'utun' : 'lo') && (tunnel ? !r.type || r.type == 'unicast' : r.type == 'local') &&
 		!r.gateway && !r.nexthops && index(r.flags || [], 'linkdown') == -1);
 	if (length(defaults) != 1 || length(routes) != 1)
-		fail(`missing/ambiguous IPv${family} proxy route`, tunnel ? 2 : 1);
+		fail(`missing/ambiguous IPv${family} proxy route`, 1);
 }
 policy(4, mark4, tun || mixed);
 policy(6, mark6, v6mode == '2' || v6mode == '3');

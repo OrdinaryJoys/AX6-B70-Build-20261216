@@ -24,7 +24,8 @@ contract() {
 	# These are safety prerequisites, not a checksum pin on the plugin version.
 	for marker in 'AX6 proxy ingress scope v1 begin' 'ax6_proxy_apply_firewall()' \
 		'AX6 DNS ingress scope v1 begin' 'AX6 R-11 v2' \
-		'ax6-openclash-zerotier-bypass' 'avoid copying the immutable ROM core'; do
+		'ax6-openclash-zerotier-bypass' 'avoid copying the immutable ROM core' \
+		'ax6_reload_reassert_tun_policy'; do
 		grep -Fq "$marker" "$INIT" || return 1
 	done
 	grep -Fq '"${AX6_FW_HEALTH_BIN:-/usr/sbin/ax6-openclash-fw-health}" --probe' "$INIT" || return 1

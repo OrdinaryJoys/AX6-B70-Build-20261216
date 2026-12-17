@@ -14,6 +14,11 @@
 
 ### 变更
 
+- B75: 将 TUN reload policy helper 扩展为 IPv4+IPv6 完整恢复：
+  `en_mode=*-tun/*-mix` 也恢复 default dev utun、fwmark 1888 与 throw routes；
+  utun 暂缺时告警跳过；injector 校验完整 helper 正文；增加 mock-ip 行为测试。
+  fw-health 现在会把 TUN policy 缺失视为可修复状态（reload manual），并加入
+  B75 helper marker 合同；旧 build-AX6-IPQ workflow 同步新检查。
 - B74: OpenClash R-11 v2 的 firewall/manual reload 在同步 set_firewall 后
   幂等恢复 IPv6 TUN policy（default dev utun@table354、fwmark 0x162 rule、
   条件 fake-ip6 rule）；修复 watchdog reload 后 IPv6 代理路径丢失。

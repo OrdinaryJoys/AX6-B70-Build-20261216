@@ -120,7 +120,7 @@ table inet fw4 {
                     ns('env', f'AX6_PROXY_SCOPE_BIN={resolver}', 'PROXY_FWMARK=0x162', 'sh', '-c', code)
                     check(mode, v6mode)
                     ns('ip', '-4', 'route', 'flush', 'table', '0x162')
-                    check(mode, v6mode, 2 if tun or mixed else 1)
+                    check(mode, v6mode, 1)
                     # DNS may still be present; it cannot satisfy ingress health.
                     ns('nft', 'flush', 'chain', 'inet', 'fw4', 'dstnat')
                     ns('nft', 'flush', 'chain', 'inet', 'fw4', 'mangle_prerouting')
