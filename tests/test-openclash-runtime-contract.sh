@@ -24,6 +24,7 @@ revert_dnsmasq() {
 # AX6 IPv6 TUN startup guard v1
 # AX6 reload serialization v1
 ax6_publish_effective_state
+ax6_apply_lock_acquire
 fw4_has_dns_hijack_rule() {
     :
 }
@@ -94,6 +95,13 @@ if "$GATE" "$TMP/no-reload-lock" > "$TMP/no-reload-lock.log" 2>&1; then
     exit 1
 fi
 grep -Fq 'AX6 reload serialization' "$TMP/no-reload-lock.log"
+
+sed '/^ax6_apply_lock_acquire$/d' "$TMP/openclash-good" > "$TMP/no-apply-lock"
+if "$GATE" "$TMP/no-apply-lock" > "$TMP/no-apply-lock.log" 2>&1; then
+    echo 'runtime contract gate accepted missing apply lock helper' >&2
+    exit 1
+fi
+grep -Fq 'AX6 apply serialization' "$TMP/no-apply-lock.log"
 
 sed '/^ax6_publish_effective_state$/d' "$TMP/openclash-good" > "$TMP/no-effective-state"
 if "$GATE" "$TMP/no-effective-state" > "$TMP/no-effective-state.log" 2>&1; then

@@ -14,6 +14,16 @@
 
 ### 变更
 
+- B81（P2 A-01/E-01 apply serialization + P3 B-04 cap/A-04）：
+  * 新 injector `inject-openclash-apply-serialization.py`：fd8 apply mutex（20s）；
+    start 后台 `exec 1000>&-`；restore 子壳 `exec 9>&- 1000>&-` 异步化；
+    check_core_status revert-before-apply（ax6_core_reverted；TUN/final）；
+    reload firewall/manual/revert 与 stop_service revert 取 apply lock；
+  * fw-health repair cap：同指纹最多3次失败→stuck exit2、成功/指纹变化清除；
+  * A-04 timeout 文案 ~120s；
+  * tests：45 fw-health；新 test-openclash-apply-lock.sh（结构/幂等/drift/真实flock）；
+    runtime-contract pin ax6_apply_lock_acquire；diy/lint/build 接线；CHANGELOG。
+  * 未做：D-01签名/门禁文案、D-02 mtd12决策、state generation、B2-02/B2-05/B-09、E2E。
 - B80（B80 team review 后的 P1/P3 修复）：
   * B-01+B-05+B-07：fw-check non-TUN IPv4 throw 校验；IPv4 CIDR 严格校验（octet≤255/plen≤32；bare=/32；raw0要求全部7条）；
     throw 重叠判断改 CIDR overlap（与上游注释/B79一致；修正首两段octet误判；B2-01）（上游 proxy_throw_route_add、v6 reassert helper、fw-check 三处同步；与上游注释/B79一致，修首两段octet误判）；

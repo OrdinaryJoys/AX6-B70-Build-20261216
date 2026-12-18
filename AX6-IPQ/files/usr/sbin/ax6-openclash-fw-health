@@ -14,6 +14,7 @@ CHECK=${AX6_FW_CHECK:-/usr/libexec/ax6-openclash-fw-check.uc}
 STATE=${AX6_FW_STATE:-/tmp/ax6-openclash-fw-health}
 UPTIME=${AX6_FW_UPTIME:-/proc/uptime}
 EFFECTIVE_STATE=${AX6_FW_EFFECTIVE_STATE:-/tmp/ax6-openclash-effective.state}
+MAX_REPAIR_ATTEMPTS=${AX6_FW_MAX_REPAIR_ATTEMPTS:-3}
 
 log() { logger -t ax6-openclash-fw-health "$*"; }
 UCI_PREFIX=openclash.config
@@ -156,7 +157,11 @@ esac
 
 probe
 status=$?
-case "$status" in 0|3) exit 0 ;; 1) ;; *) log "no safe automatic repair: $DIAGNOSTIC"; exit 2 ;; esac
+case "$status" in
+	0|3) rm -f "$STATE/repair-attempts" "$STATE/repair-fingerprint" 2>/dev/null; exit 0 ;;
+	1) ;;
+	*) log "no safe automatic repair: $DIAGNOSTIC"; exit 2 ;;
+esac
 original=$OBSERVED
 mkdir -p "$STATE" || exit 2
 exec 9>"$STATE/lock" || exit 2
@@ -176,6 +181,22 @@ status=$?
 case "$status" in 0|3) exit 0 ;; 1) ;; *) log "no safe repair after recheck: $DIAGNOSTIC"; exit 2 ;; esac
 [ "$original" = "$OBSERVED" ] || { log 'configuration/LAN changed; defer repair'; exit 2; }
 contract || { log 'init contract changed before repair; no reload'; exit 2; }
+attempts=0
+[ ! -r "$STATE/repair-attempts" ] || read -r attempts < "$STATE/repair-attempts"
+case "$attempts" in ''|*[!0-9]*) log 'invalid repair-attempt state; no automatic reload'; exit 2 ;; esac
+if [ "$attempts" -ge "$MAX_REPAIR_ATTEMPTS" ]; then
+	fp=
+	[ ! -r "$STATE/repair-fingerprint" ] || read -r fp < "$STATE/repair-fingerprint"
+	if [ "$fp" = "$OBSERVED" ]; then
+		log "auto repair stuck after $attempts failed attempts for same fingerprint; manual check required"
+		exit 2
+	fi
+	rm -f "$STATE/repair-attempts" "$STATE/repair-fingerprint"
+	attempts=0
+fi
+attempts=$((attempts + 1))
+printf '%s\n' "$attempts" > "$STATE/repair-attempts" || exit 2
+printf '%s\n' "$OBSERVED" > "$STATE/repair-fingerprint" || exit 2
 read -r now rest < "$UPTIME" || exit 2
 now=${now%%.*}
 case "$now" in ''|*[!0-9]*) exit 2 ;; esac
@@ -185,4 +206,5 @@ log 'owned ingress/policy routes still inconsistent; one manual reload'
 probe
 status=$?
 [ "$status" = 0 ] || { log "post-reload verification failed ($status): $DIAGNOSTIC"; exit 1; }
+rm -f "$STATE/repair-attempts" "$STATE/repair-fingerprint"
 log 'owned ingress/policy routes verified after reload (not a full proxy test)'

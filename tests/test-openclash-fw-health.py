@@ -660,6 +660,32 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
         self.run_watch()
         self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 2)
 
+    def test_repair_attempt_cap_and_fingerprint_reset(self):
+        self.broken()
+        self.write('reload-fail', '')
+        # Three failed attempts (reload-fail keeps state unhealthy).
+        for uptime in ('1000.00 900.00\n', '1301.00 900.00\n', '1602.00 900.00\n'):
+            self.write('uptime', uptime)
+            self.run_watch(1)
+        self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 3)
+        self.assertEqual((self.root / 'state/repair-attempts').read_text().strip(), '3')
+        # Same fingerprint: the fourth run must not reload again.
+        self.write('uptime', '1903.00 900.00\n')
+        self.run_watch(2)
+        self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 3)
+        # Changing the config fingerprint resets the counter and allows one new attempt.
+        self.write('config', 'config openclash\n# changed\n')
+        self.run_watch(1)
+        self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 4)
+        # A successful repair clears the repair attempt state.
+        (self.root / 'reload-fail').unlink()
+        self.write('repaired', json.dumps(fixture()[1]))
+        self.write('uptime', '2204.00 900.00\n')
+        self.run_watch()
+        self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 5)
+        self.assertFalse((self.root / 'state/repair-attempts').exists())
+        self.assertFalse((self.root / 'state/repair-fingerprint').exists())
+
     def test_reload_or_postverification_failure(self):
         for reload_failure in (False, True):
             self.broken()

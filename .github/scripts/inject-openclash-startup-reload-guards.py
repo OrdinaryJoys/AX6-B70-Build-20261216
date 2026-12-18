@@ -79,7 +79,7 @@ LOCK_BLOCK = '''   # AX6 reload serialization v1: serialize watchdog / fw4 inclu
       while ! flock -n 9; do
          ax6_reload_lock_try=$((ax6_reload_lock_try + 1))
          if [ "$ax6_reload_lock_try" -ge 120 ]; then
-            LOG_OUT "AX6 reload lock timeout after 120s"
+            LOG_OUT "AX6 reload lock timeout after ~120s"
             return 1
          fi
          sleep 1
