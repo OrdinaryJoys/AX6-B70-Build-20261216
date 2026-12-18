@@ -127,6 +127,7 @@ b13801c3fb3980fc292ad983b41074d92986dd0c12b421f2f15f70f3ce9be128  package/libs/o
 e8d5f43359be3120e8dec131c2261f771a19880f1640f551428aed65a49e248c  package/libs/openssl/patches/100-Configure-afalg-support.patch
 4c903c3b8f58603652e20df4944bb749c0e40359d6eb4f7e86854c49bffefc7e  package/libs/openssl/patches/110-openwrt_targets.patch
 e924566e22f5c411110bb34b663ffaa67332c072cf18e8536567cf7212caa8e4  package/libs/openssl/patches/140-allow-prefer-chacha20.patch
+e408f4c771fc47395052af7bab163429402e903dfc8c1e2389fba38ad4633031  package/network/config/firewall4/patches/001-firewall4-add-support-for-fullcone-nat.patch
 ae4c2be898a56724fd75691d493cf993fb0097f10916bf0fc2bdf53be9e481c9  package/network/config/firewall4/patches/002-fw4-keep-active-rules-on-render-failure.patch
 a08791417f3535515642f4ed2b0864fbbdbdd650e0e16fa25a239a38e287fde2  package/network/config/firewall4/patches/003-fw4-publish-state-after-commit.patch
 140fab5921f44a2a0e36754e36fb0ef3fe1b550c9e878c545e4ac181ce09d564  package/network/config/firewall4/patches/004-fw4-reload-force-ubus.patch
