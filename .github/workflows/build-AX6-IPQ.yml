@@ -118,6 +118,7 @@ jobs:
           sh tests/test-openclash-startup-reload-guards.sh
           sh tests/test-openclash-apply-lock.sh
           sh tests/test-openclash-state-generation.sh
+          sh tests/test-openclash-owned-1887-cleanup.sh
 
       - name: Verify tracked OpenClash inputs
         run: |

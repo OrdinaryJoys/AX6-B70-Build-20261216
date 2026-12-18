@@ -564,7 +564,7 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
         stale['dst'] = 'fd00::1'; stale['dstlen'] = 64
         data['rule6'].append(stale)
         self.check(args, data, 1)       # stale owned 1887: repairable
-        foreign = copy.deepcopy(stale); foreign['fwmark'] = '0x162'
+        foreign = copy.deepcopy(stale); foreign['sport'] = '12345'
         data['rule6'] = [r for r in data['rule6'] if r is not stale] + [foreign]
         self.check(args, data, 2)       # foreign 1887: not auto-repairable
 
@@ -745,6 +745,27 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
         p.write_text(p.read_text() + 'generation=gen-a\napplied=gen-old\npublished_at=1000\n')
         self.run_watch(1)               # older than 120s: normal repair path allowed
         self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 1)
+
+    def test_repair_cap_survives_state_republish(self):
+        self.broken()
+        self.write('reload-fail', '')
+        self.write_state()
+        p = self.root / 'effective.state'
+        p.write_text(p.read_text() + 'generation=gen-fixed\napplied=gen-fixed\npublished_at=1000\n')
+        for uptime, pub in (('1000.00 900.00\n', '1000'), ('1301.00 900.00\n', '1301'), ('1602.00 900.00\n', '1602')):
+            self.write('uptime', uptime)
+            st = p.read_text()
+            import re as _re
+            p.write_text(_re.sub(r'^published_at=.*$', 'published_at=' + pub, st, flags=_re.M))
+            self.run_watch(1)
+        self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 3)
+        self.assertEqual((self.root / 'state/repair-attempts').read_text().strip(), '3')
+        # republish changes published_at only; same generation must stay stuck
+        self.write('uptime', '1903.00 900.00\n')
+        st = p.read_text(); import re as _re
+        p.write_text(_re.sub(r'^published_at=.*$', 'published_at=1903', st, flags=_re.M))
+        self.run_watch(2)
+        self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 3)
 
     def test_repair_missing_fingerprint_does_not_stick(self):
         self.broken()

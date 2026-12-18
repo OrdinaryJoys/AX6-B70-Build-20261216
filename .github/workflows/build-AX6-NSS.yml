@@ -630,6 +630,7 @@ jobs:
           sh tests/test-openclash-startup-reload-guards.sh
           sh tests/test-openclash-apply-lock.sh
           sh tests/test-openclash-state-generation.sh
+          sh tests/test-openclash-owned-1887-cleanup.sh
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$openclash_init"
           python3 .github/scripts/inject-openclash-startup-reload-guards.py check "$openclash_init"
           python3 .github/scripts/inject-openclash-apply-serialization.py check "$openclash_init"

@@ -14,8 +14,10 @@ spec = importlib.util.spec_from_file_location('sg', sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 Path(sys.argv[2]).write_text('#!/bin/sh\n' + m.OLD_PUBLISH + m.OLD_APPLY)
 PY
+chmod 755 "$TMP/init"
 python3 "$INJ" apply "$TMP/init" >/dev/null
 python3 "$INJ" check "$TMP/init" >/dev/null
+[ -x "$TMP/init" ] || { echo "state-generation apply lost target mode" >&2; exit 1; }
 sh -n "$TMP/init"
 
 # Source the injected functions; driver calls the publisher/wrapper directly.

@@ -18,7 +18,7 @@ import tempfile
 BEGIN = "# AX6 TUN policy reassert v3 begin"
 END = "# AX6 TUN policy reassert v3 end"
 OLD_REVERT_1887 = '   ip -6 rule del iif lo to "$fakeip_range6" lookup "$PROXY_ROUTE_TABLE" pref 1887\n'
-NEW_REVERT_1887 = '   while ip -6 rule del iif lo table "$PROXY_ROUTE_TABLE" pref 1887 2>/dev/null; do :; done\n'
+NEW_REVERT_1887 = '   ax6_cleanup_owned_1887\n'
 OLD_HELPER = "ax6_reload_reassert_ipv6_tun_policy"
 OLD_V2_MARKER = "# AX6 TUN policy reassert v2 begin"
 HELPER = '''# AX6 TUN policy reassert v3 begin
@@ -67,6 +67,20 @@ ax6_proxy_throw_overlap()
    return 0
 }
 
+ax6_cleanup_owned_1887()
+{
+   local ax6_line ax6_dst
+   ip -6 rule show 2>/dev/null | while IFS= read -r ax6_line; do
+      case "$ax6_line" in 1887:*) ;; *) continue ;; esac
+      case "$ax6_line" in *"from all "*) ;; *) continue ;; esac
+      case "$ax6_line" in *" iif lo "*) ;; *) continue ;; esac
+      case "$ax6_line" in *" lookup 354"*|*" lookup 0x162"*) ;; *) continue ;; esac
+      case "$ax6_line" in *" fwmark "*|*" oif "*|*" not "*) continue ;; esac
+      ax6_dst=$(printf '%s\n' "$ax6_line" | awk '{for (i=1;i<=NF;i++) if ($i=="to") {print $(i+1); exit}}')
+      case "$ax6_dst" in ''|*[!0-9a-fA-F:/]*) continue ;; esac
+      ip -6 rule del iif lo to "$ax6_dst" table "$PROXY_ROUTE_TABLE" pref 1887 2>/dev/null
+   done
+}
 ax6_reload_reassert_tun_policy()
 {
    local need4=0 need6=0
@@ -116,7 +130,7 @@ ax6_reload_reassert_tun_policy()
          return 1
       }
       if [ "$fake_ip_range6_enable" = "1" ] && { [ "$router_self_proxy" = "1" ] || { [ "$enable_redirect_dns" != "2" ] && [ "$en_mode" = "fake-ip" ]; }; }; then
-         while ip -6 rule del iif lo table "$PROXY_ROUTE_TABLE" pref 1887 2>/dev/null; do :; done
+         ax6_cleanup_owned_1887
          ip -6 rule add iif lo to "$fakeip_range6" lookup "$PROXY_ROUTE_TABLE" pref 1887 || {
             LOG_ERROR "AX6 TUN policy: fake-ip6 rule restore failed"
             return 1
@@ -179,6 +193,8 @@ def check(text):
         die("inject-openclash-tun: helper function missing/duplicated")
     if text.count("ax6_proxy_throw_overlap()\n{") != 1:
         die("inject-openclash-tun: throw CIDR coverage helper missing/duplicated")
+    if text.count("ax6_cleanup_owned_1887()\n{") != 1:
+        die("inject-openclash-tun: owned-1887 cleanup helper missing/duplicated")
     if text.count(NEW_PROXY_THROW_ADD) != 1 or text.count(OLD_PROXY_THROW_ADD):
         die("inject-openclash-tun: upstream proxy_throw_route_add not patched exactly once")
     if OLD_HELPER in text or OLD_V2_MARKER in text:

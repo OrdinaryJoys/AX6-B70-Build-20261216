@@ -45,7 +45,13 @@ fingerprint() {
 	# Do not store/export user credentials or subscription contents in state.
 	configuration=$("$UCI" -q export openclash) || return 2
 	state_hash=
-	[ ! -r "$EFFECTIVE_STATE" ] || state_hash=$(sha256sum "$EFFECTIVE_STATE" 2>/dev/null | cut -d ' ' -f 1)
+	if [ -r "$EFFECTIVE_STATE" ]; then
+		# E6-01: use generation (sha of the 10 semantic fields), never the
+		# volatile applied/published_at metadata; otherwise every get_config
+		# rewrites published_at, changes OBSERVED and resets repair attempts.
+		state_hash=$(sed -n 's/^generation=//p' "$EFFECTIVE_STATE" 2>/dev/null | head -n 1)
+		[ -n "$state_hash" ] || state_hash=$(sha256sum "$EFFECTIVE_STATE" 2>/dev/null | cut -d ' ' -f 1)
+	fi
 	yaml_hash=
 	yaml_file=$("$UCI" -q get openclash.config.config_path 2>/dev/null) || yaml_file=
 	[ -n "$yaml_file" ] && [ -r "$yaml_file" ] && yaml_hash=$(sha256sum "$yaml_file" 2>/dev/null | cut -d ' ' -f 1)

@@ -168,6 +168,8 @@ def main():
     try:
         if mode == "check":
             check(text); print("inject-state-generation: check PASS"); return 0
+        import os as _os
+        _mode = _os.stat(target).st_mode & 0o7777
         out = apply(text)
     except SystemExit:
         return 2
@@ -176,6 +178,10 @@ def main():
             f.write(out)
         import os as _os
         _os.replace(target + ".tmp", target)
+        try:
+            _os.chmod(target, _mode)
+        except OSError:
+            pass
     except OSError as exc:
         sys.stderr.write("cannot write %s: %s\n" % (target, exc))
         return 2

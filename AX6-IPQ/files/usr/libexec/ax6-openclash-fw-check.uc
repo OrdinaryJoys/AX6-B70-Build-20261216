@@ -321,7 +321,7 @@ if (v6 == '1' && (v6mode == '2' || v6mode == '3') && fake6_enabled &&
 	if (length(owned) == 0) fail('missing IPv6 fake-ip6 rule', 1);
 	let good = filter(owned, r => canonical_ipv6(r.dst) == dst &&
 		(r.dstlen == null ? 128 : number(r.dstlen)) == plen);
-	if (length(good) == 0) fail('missing IPv6 fake-ip6 rule', 1);
+	if (length(good) == 0) fail('stale IPv6 fake-ip6 rule', 1);
 	if (length(good) > 1) fail('duplicate IPv6 fake-ip6 rule', 1);
 	if (length(good) != length(owned)) fail('stale IPv6 fake-ip6 rule', 1);
 }
