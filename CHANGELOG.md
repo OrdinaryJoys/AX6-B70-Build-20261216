@@ -26,9 +26,11 @@
   * fw-health repair cap：同指纹最多3次失败→stuck exit2；任意 attempts 指纹变化即重置；
     stuck 检查在 cooldown 后/sleep 前并写 last-attempt；顶层成功 lock-safe 清状态；
   * A-04 timeout 文案 ~120s；
-  * tests：**47** fw-health；新 test-openclash-apply-lock.sh（anchor/幂等/drift/真实flock/
-    stop-token 行为）；runtime-contract pin ax6_apply_lock_acquire；diy/lint/build 接线。
-  * 复审：B81-01 后 R3 发现 E3-01/E3-02/A3-01/A3-02 等 P2；B81-02 已修并待复核。
+  * tests：**48** fw-health；新 test-openclash-apply-lock.sh（anchor/幂等/drift/真实flock/
+    stop-token 行为/stderr 保持）；runtime-contract pin ax6_apply_lock_acquire；diy/lint/build 接线。
+  * 复审：B81-01 后 R3 发现 E3-01/E3-02/A3-01/A3-02 等 P2；B81-02 已修并复核闭合；
+    B81-04 修 E4-01/02/03、R2A-01（stderr 保持）；最终 init c573eddc… / fw-health 6d6ea760… / fw-check d6280372。
+  * 未做：D-01/D-02、state generation、B2-02/B2-05/B-09、E2E、config decisions。
   * 未做：D-01签名/门禁文案、D-02 mtd12决策、state generation、B2-02/B2-05/B-09、E2E、config decisions。
 - B80（B80 team review 后的 P1/P3 修复）：
   * B-01+B-05+B-07：fw-check non-TUN IPv4 throw 校验；IPv4 CIDR 严格校验（octet≤255/plen≤32；bare=/32；raw0要求全部7条）；

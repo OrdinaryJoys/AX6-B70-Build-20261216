@@ -76,7 +76,9 @@ reload_service()
 FIXTURE
 
 cp "$TMP/init" "$TMP/target"
+chmod 755 "$TMP/target"
 python3 "$INJ" apply "$TMP/target" >/dev/null
+[ -x "$TMP/target" ] || { echo 'apply changed target mode' >&2; exit 1; }
 python3 "$INJ" check "$TMP/target" >/dev/null
 sh -n "$TMP/target"
 
@@ -88,11 +90,13 @@ grep -Fq '      exec 9>&- 1000>&-' "$TMP/target"
 grep -Fq '   ax6_apply_lock_release' "$TMP/target"
 grep -Fq 'stop requested during core check' "$TMP/target"
 grep -Fq 'ax6_now_stop_token' "$TMP/target"
+grep -Fq 'ax6_stop_token_changed()' "$TMP/target"
 grep -Fq 'AX6_STOP_TOKEN_FILE' "$TMP/target"
 test "$(grep -Fc 'ax6_apply_lock_release()' "$TMP/target")" -eq 1
 grep -Fq '   ax6_apply_lock_release' "$TMP/target"
 grep -Fq 'stop requested during core check' "$TMP/target"
 grep -Fq 'ax6_now_stop_token' "$TMP/target"
+grep -Fq 'ax6_stop_token_changed()' "$TMP/target"
 grep -Fq 'AX6_STOP_TOKEN_FILE' "$TMP/target"
 ! grep -Fq '( exec 9>&- 1000>&-; check_core_status ) &' "$TMP/target"
 grep -Fq '   ax6_core_reverted=0' "$TMP/target"
@@ -113,6 +117,16 @@ if python3 "$INJ" check "$TMP/drift" >/dev/null 2>&1; then
 	echo "apply-lock drift unexpectedly passed check" >&2
 	exit 1
 fi
+
+# release must not permanently redirect this shell's stderr (R2A-01).
+AX6_APPLY_LOCK_FILE="$TMP/apply2.lock" sh -c '
+  LOG_WARN() { :; }
+  . "$0"
+  ax6_apply_lock_acquire
+  ax6_apply_lock_release
+  echo LEAK >&2
+' "$TMP/target" 2> "$TMP/stderr-after-release"
+grep -Fq LEAK "$TMP/stderr-after-release"
 
 # Stop-intent guard: differing token must skip uci enable=0 / stop; same token proceeds.
 TOK="$TMP/stop.token"

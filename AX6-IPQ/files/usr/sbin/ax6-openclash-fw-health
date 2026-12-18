@@ -209,7 +209,7 @@ attempts=0
 case "$attempts" in ''|*[!0-9]*) log 'invalid repair-attempt state; no automatic reload'; exit 2 ;; esac
 fp=
 [ ! -r "$STATE/repair-fingerprint" ] || read -r fp < "$STATE/repair-fingerprint"
-if [ -n "$fp" ] && [ "$fp" != "$OBSERVED" ]; then attempts=0; fi
+if [ "$fp" != "$OBSERVED" ]; then attempts=0; fi
 if [ "$attempts" -ge "$MAX_REPAIR_ATTEMPTS" ]; then
 	log "auto repair stuck after $attempts failed attempts for same fingerprint; manual check required"
 	exit 2

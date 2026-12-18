@@ -62,11 +62,17 @@ ax6_apply_lock_acquire()
    ax6_apply_lock_held=1
    return 0
 }
+ax6_stop_token_changed()
+{
+   local ax6_stop_token_now=
+   [ ! -r "${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token}" ] || read -r ax6_stop_token_now < "${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token}"
+   [ "$ax6_stop_token_now" != "${ax6_check_stop_token:-}" ]
+}
 ax6_apply_lock_release()
 {
    [ "${ax6_apply_lock_held:-0}" = "1" ] || return 0
    flock -u 8 2>/dev/null || true
-   exec 8>&- 2>/dev/null || true
+   { exec 8>&-; } 2>/dev/null || true
    ax6_apply_lock_held=0
    return 0
 }
@@ -79,6 +85,10 @@ TUN = '''      if [ -n "$(pidof clash)" ]; then
          while ( [ -n "$(pidof clash)" ] && [ -n "$(ip -6 rule show |grep 2022)" ] && [ "$CORE_WAIT" -le 10 ] )
 '''
 TUN_LOCKED = '''      ax6_apply_lock_acquire || return 1
+      if ax6_stop_token_changed; then
+         LOG_WARN "stop requested during core check; skip firewall restore"
+         return 0
+      fi
       if [ -n "$(pidof clash)" ]; then
          revert_firewall
          ax6_core_reverted=1
@@ -87,6 +97,10 @@ TUN_LOCKED = '''      ax6_apply_lock_acquire || return 1
 
 FINAL = '   # redirect dns setting after core started, prevent core dns lookup failure\n'
 FINAL_LOCKED = '''   ax6_apply_lock_acquire || return 1
+   if ax6_stop_token_changed; then
+      LOG_WARN "stop requested during core check; skip firewall restore"
+      return 0
+   fi
    [ "${ax6_core_reverted:-0}" = "1" ] || revert_firewall
    # redirect dns setting after core started, prevent core dns lookup failure
 '''
@@ -182,9 +196,10 @@ STOP_HEAD_NEW = '''stop_service()
 RESTORE_NEW = '''   if pidof clash >/dev/null && [ "$enable" == "1" ] && [ "$1" == "restore" ]; then
       do_run_mode
       # AX6 apply serialization v1: restore may wait for core/TUN for minutes.
-      # Release procd_lock (fd 1000) and reload lock (fd 9) before the long
-      # wait, but keep the caller's synchronous ordering. Mutation sections
-      # take the shared apply mutex.
+      # Record the stop token before releasing the locks; then release
+      # procd_lock (fd 1000) and reload lock (fd 9) and keep the caller's
+      # synchronous ordering. Mutation sections take the shared apply mutex.
+      ax6_check_stop_token=$(cat ${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token} 2>/dev/null)
       exec 9>&- 1000>&-
       check_core_status
    fi
@@ -273,6 +288,8 @@ def main():
             check(text)
             print("inject-apply-lock: check PASS")
             return 0
+        import stat as _stat
+        _mode = _stat.S_IMODE(os.stat(target).st_mode)
         out = apply(text)
     except SystemExit:
         return 2
@@ -280,6 +297,10 @@ def main():
         with open(target + ".tmp", "w", encoding="utf-8") as f:
             f.write(out)
         os.replace(target + ".tmp", target)
+        try:
+            os.chmod(target, _mode)
+        except OSError:
+            pass
     except OSError as exc:
         sys.stderr.write("cannot write %s: %s\n" % (target, exc))
         return 2

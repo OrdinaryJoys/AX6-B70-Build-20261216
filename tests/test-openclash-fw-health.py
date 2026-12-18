@@ -708,6 +708,17 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
         self.assertFalse((self.root / 'state/repair-attempts').exists())
         self.assertFalse((self.root / 'state/repair-fingerprint').exists())
 
+    def test_repair_missing_fingerprint_does_not_stick(self):
+        self.broken()
+        self.write('reload-fail', '')
+        (self.root / 'state').mkdir(exist_ok=True)
+        self.write('state/repair-attempts', '3\n')
+        # no repair-fingerprint; old code would treat attempts>=MAX as stuck forever
+        self.run_watch(1)
+        self.assertEqual((self.root / 'state/repair-attempts').read_text().strip(), '1')
+        self.assertTrue((self.root / 'state/repair-fingerprint').exists())
+        self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 1)
+
     def test_reload_or_postverification_failure(self):
         for reload_failure in (False, True):
             self.broken()
