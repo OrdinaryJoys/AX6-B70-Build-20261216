@@ -16,12 +16,11 @@
 
 - B80（B80 team review 后的 P1/P3 修复）：
   * B-01+B-05+B-07：fw-check non-TUN IPv4 throw 校验；IPv4 CIDR 严格校验（octet≤255/plen≤32；bare=/32；raw0要求全部7条）；
-    throw 重叠判断改 CIDR overlap（与上游注释/B79一致；修正首两段octet误判；B2-01）（上游 proxy_throw_route_add、v6 reassert helper、fw-check 三处同步，修 10.0.0.1/16 误跳10/8）；
+    throw 重叠判断改 CIDR overlap（与上游注释/B79一致；修正首两段octet误判；B2-01）（上游 proxy_throw_route_add、v6 reassert helper、fw-check 三处同步；与上游注释/B79一致，修首两段octet误判）；
   * B-03/B-02/B-06：non-TUN >2 duplicate 先判2；priority/duplicate 顺序；exact/fake6 selector 白名单；dead flag 与 malformed throw→2；
   * B-04（部分）：fw4 base chain hook/type 异常→2（不自动 reload 循环）；
   * A-08：effective state 路径支持 AX6_FW_EFFECTIVE_STATE；guard 测试用临时 state，不写默认 /tmp；
   * A2-01 修复：fw-check 拒绝 IPv4 CIDR 前导零；helper 归一化前导零并数字校验（防 BusyBox ash 八进制算术错）；
-  * B-04（部分）：fw4 base-chain hook/type 异常→2（不自动 reload 循环）；
   * tests：43+ → 44+；fixture throw 改 init 语义（修 B-01 48/192 陷阱）；
     新增 throw-CIDR 行为测试并接入 lint/build；non-TUN throw auto repair、CIDR、raw0、selector、dead、non-TUN IPv6。
   * 未做（B81/设计）：A-01/E-01/E-02 锁/30s/procd 成套设计、state applied/generation、B-04 repair cap（仅hook/type→2）、B-09 stale1887、D-01 -T不验签文案、D-02 mtd12刷前备份决策、restart/fd9 overhaul、E2E执行级harness、配置决策。
