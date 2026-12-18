@@ -69,14 +69,19 @@ ax6_proxy_throw_overlap()
 
 ax6_cleanup_owned_1887()
 {
-   local ax6_line ax6_dst
-   ip -6 rule show 2>/dev/null | while IFS= read -r ax6_line; do
-      case "$ax6_line" in 1887:*) ;; *) continue ;; esac
-      case "$ax6_line" in *"from all "*) ;; *) continue ;; esac
-      case "$ax6_line" in *" iif lo "*) ;; *) continue ;; esac
-      case "$ax6_line" in *" lookup 354"*|*" lookup 0x162"*) ;; *) continue ;; esac
-      case "$ax6_line" in *" fwmark "*|*" oif "*|*" not "*) continue ;; esac
-      ax6_dst=$(printf '%s\n' "$ax6_line" | awk '{for (i=1;i<=NF;i++) if ($i=="to") {print $(i+1); exit}}')
+   local ax6_dst
+   ip -6 rule show 2>/dev/null | awk '
+      $1 == "1887:" {
+         ok = 1; dst = "";
+         for (i = 2; i <= NF; i++) {
+            if ($i == "from" && $(i+1) == "all") { i++ }
+            else if ($i == "to") { dst = $(i+1); i++ }
+            else if ($i == "iif" && $(i+1) == "lo") { i++ }
+            else if ($i == "lookup" && ($(i+1) == "354" || $(i+1) == "0x162")) { i++ }
+            else { ok = 0; break }
+         }
+         if (ok && dst != "") print dst
+      }' | while IFS= read -r ax6_dst; do
       case "$ax6_dst" in ''|*[!0-9a-fA-F:/]*) continue ;; esac
       ip -6 rule del iif lo to "$ax6_dst" table "$PROXY_ROUTE_TABLE" pref 1887 2>/dev/null
    done

@@ -20,6 +20,12 @@ cat > "$TMP/show.txt" <<'SHOW'
 1887:	from all to fdfe:dcba:9876::2/64 iif lo lookup 355
 1887:	from 192.0.2.1 to fdfe:dcba:9876::3/64 iif lo lookup 354
 1887:	from all to fdfe:dcba:9876::4/64 oif eth0 iif lo lookup 354
+1887:	from all to fdfe:dcba:9876::5/64 iif lo lookup 354 sport 12345
+1887:	from all to fdfe:dcba:9876::6/64 iif lo lookup 354 dport 443
+1887:	from all to fdfe:dcba:9876::7/64 iif lo lookup 354 ipproto tcp
+1887:	from all to fdfe:dcba:9876::8/64 iif lo lookup 354 uidrange 0-0
+1887:	from all to fdfe:dcba:9876::9/64 iif lo lookup 354 tos 16
+1887:	from all to fdfe:dcba:9876::a/64 iif lo lookup 3540
 SHOW
 cat > "$TMP/run.sh" <<'SH'
 #!/bin/sh
@@ -41,4 +47,10 @@ grep -Fq 'to fdfe:dcba:9877::1/64' "$TMP/deleted.txt"
 ! grep -Fq 'lookup 355' "$TMP/deleted.txt"
 ! grep -Fq '192.0.2.1' "$TMP/deleted.txt"
 ! grep -Fq 'oif eth0' "$TMP/deleted.txt"
+! grep -Fq 'sport' "$TMP/deleted.txt"
+! grep -Fq 'dport' "$TMP/deleted.txt"
+! grep -Fq 'ipproto' "$TMP/deleted.txt"
+! grep -Fq 'uidrange' "$TMP/deleted.txt"
+! grep -Fq 'tos' "$TMP/deleted.txt"
+! grep -Fq 'lookup 3540' "$TMP/deleted.txt"
 echo 'test-openclash-owned-1887-cleanup: PASS'
