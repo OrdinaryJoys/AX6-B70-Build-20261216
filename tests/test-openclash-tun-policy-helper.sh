@@ -27,6 +27,10 @@ proxy_throw_route_add()
       ip route replace throw "$cidr" table "$PROXY_ROUTE_TABLE" 2>/dev/null
    done
 }
+revert_firewall()
+{
+   ip -6 rule del iif lo to "$fakeip_range6" lookup "$PROXY_ROUTE_TABLE" pref 1887
+}
 reload_service()
 {
    get_config

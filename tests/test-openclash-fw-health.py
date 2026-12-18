@@ -274,7 +274,7 @@ class Validator(unittest.TestCase):
         self.check(bare, bare_data)
         wrong = args[:]
         wrong[7] = 'fdfe:dcba:9876:2::1/64'
-        self.check(wrong, data, 2)
+        self.check(wrong, data, 1)  # stale owned 1887 is repairable (B-09)
 
     def test_fakeip6_not_null_is_ambiguous(self):
         args, data = fixture()
@@ -472,6 +472,11 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
 ''')
         (self.root / 'init').chmod(0o755)
 
+    def check(self, args, data, status=0):
+        raw = data if isinstance(data, str) else json.dumps(data)
+        result = subprocess.run([*UCODE, str(CHECK), *args], input=raw, text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+
     def tearDown(self):
         self.tmp.cleanup()
 
@@ -552,6 +557,16 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
             data['route4'] = [r for r in data['route4'] if not
                               (r.get('type') == 'throw' and r.get('dst') == '10.0.0.0/8')]
         self._assert_auto_repaired('fake-ip', drop_throw)
+
+    def test_stale_owned_1887_is_repairable_but_foreign_is_not(self):
+        args, data = fixture()
+        stale = copy.deepcopy(next(r for r in data['rule6'] if r.get('priority') == 1887))
+        stale['dst'] = 'fd00::1'; stale['dstlen'] = 64
+        data['rule6'].append(stale)
+        self.check(args, data, 1)       # stale owned 1887: repairable
+        foreign = copy.deepcopy(stale); foreign['fwmark'] = '0x162'
+        data['rule6'] = [r for r in data['rule6'] if r is not stale] + [foreign]
+        self.check(args, data, 2)       # foreign 1887: not auto-repairable
 
     def test_missing_fakeip6_rule_is_auto_repaired(self):
         def drop_1887(data):
@@ -707,6 +722,29 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
         self.run_watch(0)  # post-sleep probe recovers
         self.assertFalse((self.root / 'state/repair-attempts').exists())
         self.assertFalse((self.root / 'state/repair-fingerprint').exists())
+
+    def test_state_generation_pending_defers_repair(self):
+        args, data = fixture()
+        self.write('snapshot', json.dumps(data))
+        self.write('uptime', '1000.00 900.00\n')
+        self.write_state()
+        p = self.root / 'effective.state'
+        p.write_text(p.read_text() + 'generation=gen-a\napplied=gen-old\npublished_at=1000\n')
+        self.run_watch(2, probe=True)   # pending generation: UNVERIFIED, no repair
+        self.no_reload()
+        p.write_text(p.read_text().replace('applied=gen-old', 'applied=gen-a'))
+        self.run_watch(probe=True)      # applied catches up -> normal PASS
+        self.no_reload()
+
+    def test_state_generation_pending_expires(self):
+        args, data = fixture()
+        self.broken()
+        self.write('uptime', '1121.00 900.00\n')
+        self.write_state()
+        p = self.root / 'effective.state'
+        p.write_text(p.read_text() + 'generation=gen-a\napplied=gen-old\npublished_at=1000\n')
+        self.run_watch(1)               # older than 120s: normal repair path allowed
+        self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 1)
 
     def test_repair_missing_fingerprint_does_not_stick(self):
         self.broken()

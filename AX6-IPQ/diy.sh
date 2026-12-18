@@ -208,6 +208,8 @@ python3 "$REPO_ROOT/.github/scripts/inject-openclash-startup-reload-guards.py" a
   package/luci-app-openclash/root/etc/init.d/openclash
 python3 "$REPO_ROOT/.github/scripts/inject-openclash-apply-serialization.py" apply \
   package/luci-app-openclash/root/etc/init.d/openclash
+python3 "$REPO_ROOT/.github/scripts/inject-openclash-state-generation.py" apply \
+  package/luci-app-openclash/root/etc/init.d/openclash
 "$REPO_ROOT/AX6-IPQ/scripts/check-openclash-runtime-contract.sh" \
   package/luci-app-openclash/root/etc/init.d/openclash
 printf '%s\n' "$OPENCLASH_ACTUAL_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {

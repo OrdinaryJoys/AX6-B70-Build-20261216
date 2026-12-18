@@ -25,6 +25,7 @@ revert_dnsmasq() {
 # AX6 reload serialization v1
 ax6_publish_effective_state
 ax6_apply_lock_acquire
+# AX6 state generation v1
 fw4_has_dns_hijack_rule() {
     :
 }
@@ -109,5 +110,12 @@ if "$GATE" "$TMP/no-effective-state" > "$TMP/no-effective-state.log" 2>&1; then
     exit 1
 fi
 grep -Fq 'AX6 effective state publisher' "$TMP/no-effective-state.log"
+
+sed '/^# AX6 state generation v1$/d' "$TMP/openclash-good" > "$TMP/no-state-gen"
+if "$GATE" "$TMP/no-state-gen" > "$TMP/no-state-gen.log" 2>&1; then
+    echo 'runtime contract gate accepted missing state generation marker' >&2
+    exit 1
+fi
+grep -Fq 'AX6 effective state generation' "$TMP/no-state-gen.log"
 
 echo 'test-openclash-runtime-contract: PASS'

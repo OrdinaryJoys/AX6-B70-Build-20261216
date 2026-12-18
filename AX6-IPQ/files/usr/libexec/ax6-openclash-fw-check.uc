@@ -314,10 +314,15 @@ if (v6 == '1' && (v6mode == '2' || v6mode == '3') && fake6_enabled &&
 	if (dst == null || plen < 0 || plen > 128) fail('unsupported fake-ip6 range', 2);
 	let f6 = filter(data.rule6, r => number(r.priority) == 1887);
 	if (length(f6) == 0) fail('missing IPv6 fake-ip6 rule', 1);
-	let good = filter(f6, r => number(r.table) == 354 && r.iif == 'lo' && canonical_ipv6(r.dst) == dst &&
-		(r.dstlen == null ? 128 : number(r.dstlen)) == plen && (!r.src || r.src == 'all') && !r.fwmark && !r.oif && !('not' in r) &&
+	let owned = filter(f6, r => number(r.table) == 354 && r.iif == 'lo' && (!r.src || r.src == 'all') &&
+		!r.fwmark && !r.oif && !('not' in r) &&
 		!extra_rule_keys(r, ['priority', 'src', 'dst', 'dstlen', 'iif', 'table']));
-	if (length(good) != length(f6)) fail('ambiguous IPv6 fake-ip6 rule', 2);
-	if (length(f6) != 1) fail('duplicate IPv6 fake-ip6 rule', 1);
+	if (length(owned) != length(f6)) fail('ambiguous IPv6 fake-ip6 rule', 2);
+	if (length(owned) == 0) fail('missing IPv6 fake-ip6 rule', 1);
+	let good = filter(owned, r => canonical_ipv6(r.dst) == dst &&
+		(r.dstlen == null ? 128 : number(r.dstlen)) == plen);
+	if (length(good) == 0) fail('missing IPv6 fake-ip6 rule', 1);
+	if (length(good) > 1) fail('duplicate IPv6 fake-ip6 rule', 1);
+	if (length(good) != length(owned)) fail('stale IPv6 fake-ip6 rule', 1);
 }
 print('PASS: owned LAN/marked-loopback ingress and required policy routes (not full proxy health)\n');

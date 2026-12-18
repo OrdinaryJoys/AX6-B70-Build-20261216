@@ -164,6 +164,7 @@ jobs:
           sh tests/test-openclash-throw-cidr.sh
           sh tests/test-openclash-startup-reload-guards.sh
           sh tests/test-openclash-apply-lock.sh
+          sh tests/test-openclash-state-generation.sh
           sh tests/test-openclash-rom-core-guard.sh
           sh tests/test-openclash-keep-policy.sh
           sh tests/test-device-manifest.sh
@@ -313,8 +314,11 @@ jobs:
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$testdir/openclash"
           python3 .github/scripts/inject-openclash-apply-serialization.py apply "$testdir/openclash"
           python3 .github/scripts/inject-openclash-apply-serialization.py check "$testdir/openclash"
+          python3 .github/scripts/inject-openclash-state-generation.py apply "$testdir/openclash"
+          python3 .github/scripts/inject-openclash-state-generation.py check "$testdir/openclash"
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$testdir/openclash"
           python3 .github/scripts/inject-openclash-startup-reload-guards.py check "$testdir/openclash"
+          python3 .github/scripts/inject-openclash-apply-serialization.py check "$testdir/openclash"
           AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-proxy-scope.py "$testdir/openclash"
           python3 tests/test-openclash-dns-scope.py "$testdir/openclash"
           AX6_TEST_INIT="$testdir/openclash" AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-fw-health.py

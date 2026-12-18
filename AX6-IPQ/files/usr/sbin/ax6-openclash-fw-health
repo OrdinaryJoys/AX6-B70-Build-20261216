@@ -46,7 +46,10 @@ fingerprint() {
 	configuration=$("$UCI" -q export openclash) || return 2
 	state_hash=
 	[ ! -r "$EFFECTIVE_STATE" ] || state_hash=$(sha256sum "$EFFECTIVE_STATE" 2>/dev/null | cut -d ' ' -f 1)
-	printf '%s\n%s\n' "$configuration" "$state_hash" | sha256sum | cut -d ' ' -f 1
+	yaml_hash=
+	yaml_file=$("$UCI" -q get openclash.config.config_path 2>/dev/null) || yaml_file=
+	[ -n "$yaml_file" ] && [ -r "$yaml_file" ] && yaml_hash=$(sha256sum "$yaml_file" 2>/dev/null | cut -d ' ' -f 1)
+	printf '%s\n%s\n%s\n' "$configuration" "$state_hash" "$yaml_hash" | sha256sum | cut -d ' ' -f 1
 }
 
 probe() {
@@ -90,6 +93,7 @@ probe() {
 		st_en_mode= st_ipv6_enable= st_ipv6_mode= st_udp= st_v6udp=
 		st_fakeip_range= st_fakeip_range6= st_fake6_enable=
 		st_router_self_proxy= st_redirect=
+		st_generation= st_applied= st_published_at=
 		while IFS='=' read -r st_key st_value; do
 			case "$st_key" in
 				en_mode) st_en_mode=$st_value ;;
@@ -102,6 +106,9 @@ probe() {
 				fake_ip_range6_enable) st_fake6_enable=$st_value ;;
 				router_self_proxy) st_router_self_proxy=$st_value ;;
 				enable_redirect_dns) st_redirect=$st_value ;;
+				generation) st_generation=$st_value ;;
+				applied) st_applied=$st_value ;;
+				published_at) st_published_at=$st_value ;;
 			esac
 		done < "$EFFECTIVE_STATE"
 		if [ -n "$st_en_mode" ] && [ -n "$st_ipv6_enable" ] && [ -n "$st_ipv6_mode" ] && \
@@ -118,6 +125,16 @@ probe() {
 			router_self_proxy=$st_router_self_proxy
 			enable_redirect_dns=$st_redirect
 			[ "$st_fake6_enable" = "1" ] || fakeip_range6=0
+			if [ -n "$st_generation" ] && [ "$st_applied" != "$st_generation" ]; then
+				now_up=$(cut -d. -f1 "$UPTIME" 2>/dev/null || true)
+				case "$now_up" in ''|*[!0-9]*) now_up=0 ;; esac
+				pub=${st_published_at:-0}
+				case "$pub" in ''|*[!0-9]*) pub=0 ;; esac
+				if [ "$pub" -gt 0 ] && [ "$now_up" -ge "$pub" ] && [ $((now_up - pub)) -lt 120 ]; then
+					unavailable 'effective state generation pending (applied mismatch); defer repair'
+					return 2
+				fi
+			fi
 		fi
 	fi
 	scope=$("$SCOPE") || { unavailable 'LAN identity unresolved'; return 2; }
@@ -214,13 +231,13 @@ if [ "$attempts" -ge "$MAX_REPAIR_ATTEMPTS" ]; then
 	log "auto repair stuck after $attempts failed attempts for same fingerprint; manual check required"
 	exit 2
 fi
-attempts=$((attempts + 1))
-printf '%s\n' "$attempts" > "$STATE/repair-attempts" || exit 2
-printf '%s\n' "$OBSERVED" > "$STATE/repair-fingerprint" || exit 2
 read -r now rest < "$UPTIME" || exit 2
 now=${now%%.*}
 case "$now" in ''|*[!0-9]*) exit 2 ;; esac
 printf '%s\n' "$now" > "$STATE/last-attempt" || exit 2
+attempts=$((attempts + 1))
+printf '%s\n' "$attempts" > "$STATE/repair-attempts" || exit 2
+printf '%s\n' "$OBSERVED" > "$STATE/repair-fingerprint" || exit 2
 log 'owned ingress/policy routes still inconsistent; one manual reload'
 "$INIT" reload manual >/dev/null 2>&1 || { log 'manual reload failed'; exit 1; }
 probe

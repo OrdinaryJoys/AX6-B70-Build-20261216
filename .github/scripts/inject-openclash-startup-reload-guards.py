@@ -109,7 +109,10 @@ def check(text):
         die("inject-startup-guards: reload serialization block missing/duplicated")
     if text.count(NEW_RELOAD_HEAD) != 1:
         die("inject-startup-guards: locked reload_service header missing/duplicated")
-    if text.count(STATE_MARKER) != 1 or text.count(STATE_FN) != 1:
+    state_legacy = text.count(STATE_FN) == 1
+    state_generation = (text.count("# AX6 state generation v1 begin") == 1 and
+                        text.count("ax6_mark_effective_state_applied()") == 1)
+    if text.count(STATE_MARKER) != 1 or not (state_legacy or state_generation):
         die("inject-startup-guards: effective state publisher missing/duplicated")
     if text.count("ax6_publish_effective_state") != 2:
         die("inject-startup-guards: effective state publisher must be defined once and called from get_config once")

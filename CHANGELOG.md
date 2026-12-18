@@ -14,6 +14,16 @@
 
 ### 变更
 
+- B82（剩余未闭合项：state generation/applied、YAML指纹、B2-02、B-09、B3-03、E5-01；D01/D02收尾）：
+  * 新 `inject-openclash-state-generation.py`：publisher 写 generation/applied/published_at，写失败删 stale state；
+    apply wrapper 成功后 mark applied；get_config 紧随修复；fw-health pending<120s defer、fingerprint 加 YAML sha256；
+    attempts 写移到 last-attempt 后（B3-03）。
+  * leading-zero 统一拒绝（helper/fw-check accept-set 一致）；stale owned 1887 → status1/helper+revert 全 owned 清理，foreign 仍2；
+  * tests：51 fw-health；新 test-openclash-state-generation.sh；runtime-contract pin；diy/lint/build 接线。
+  * D-01：host usign ucert 链真实验签脚本入 preflight --upload；D-02：新 mtd12 46052e95 快照+manifest+旧快照保留；
+    E5-01 preflight live mtd12 drift 默认 FAIL rc1（AX6_ACCEPT_MTD12_DRIFT=1 显式接受）；capture log。
+  * 未做：A-05/A-06/B2-05/E2E/性能门/config decisions/A-01 residual；见 B82-REVIEW。
+- B81（P2 A-01/E-01 apply serialization + P3 B-04 cap/A-04；含 B81-02 E3/A3/B3 修正）：
 - B81（P2 A-01/E-01 apply serialization + P3 B-04 cap/A-04；含 B81-02 E3/A3/B3 修正）：
   * 新 injector `inject-openclash-apply-serialization.py`：fd8 apply mutex（12s）；
     start 后台 `ax6_apply_lock_held=0; exec 8>&- 1000>&-`；start_service 起始

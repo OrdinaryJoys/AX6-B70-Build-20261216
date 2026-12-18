@@ -33,6 +33,7 @@ require_fixed "AX6 IPv6 TUN startup guard" 'AX6 IPv6 TUN startup guard v1'
 require_fixed "AX6 reload serialization" 'AX6 reload serialization v1'
 require_fixed "AX6 effective state publisher" 'ax6_publish_effective_state'
 require_fixed "AX6 apply serialization" 'ax6_apply_lock_acquire'
+require_fixed "AX6 effective state generation" 'AX6 state generation v1'
 
 # shellcheck disable=SC2016 # Match upstream's literal shell expression.
 local_upstream_count="$(grep -Fc 'uci -q add_list dhcp.@dnsmasq[0].server=127.0.0.1#"$dns_port"' "$init_script")"

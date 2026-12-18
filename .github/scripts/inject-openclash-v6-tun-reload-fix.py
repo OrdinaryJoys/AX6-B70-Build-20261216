@@ -17,6 +17,8 @@ import tempfile
 
 BEGIN = "# AX6 TUN policy reassert v3 begin"
 END = "# AX6 TUN policy reassert v3 end"
+OLD_REVERT_1887 = '   ip -6 rule del iif lo to "$fakeip_range6" lookup "$PROXY_ROUTE_TABLE" pref 1887\n'
+NEW_REVERT_1887 = '   while ip -6 rule del iif lo table "$PROXY_ROUTE_TABLE" pref 1887 2>/dev/null; do :; done\n'
 OLD_HELPER = "ax6_reload_reassert_ipv6_tun_policy"
 OLD_V2_MARKER = "# AX6 TUN policy reassert v2 begin"
 HELPER = '''# AX6 TUN policy reassert v3 begin
@@ -33,6 +35,10 @@ ax6_proxy_throw_overlap()
    case "$t" in */*) tlen=${t#*/}; t=${t%/*};; *) tlen=32;; esac
    case "$flen" in ''|*[!0-9]*) return 1;; esac
    case "$tlen" in ''|*[!0-9]*) return 1;; esac
+   # B2-02: match fw-check's leading-zero rejection. Such a prefix is invalid
+   # for both implementations (helper returns "not overlapping" -> all throws).
+   case "$flen" in 0?*) return 1;; esac
+   case "$tlen" in 0?*) return 1;; esac
    while [ "${#flen}" -gt 1 ] && [ "${flen#0}" != "$flen" ]; do flen=${flen#0}; done
    while [ "${#tlen}" -gt 1 ] && [ "${tlen#0}" != "$tlen" ]; do tlen=${tlen#0}; done
    [ "$flen" -le 32 ] && [ "$tlen" -le 32 ] || return 1
@@ -44,6 +50,8 @@ ax6_proxy_throw_overlap()
       toct=$(printf '%s\n' "$t" | cut -d. -f"$i")
       case "$foct" in ''|*[!0-9]*) return 1;; esac
       case "$toct" in ''|*[!0-9]*) return 1;; esac
+      case "$foct" in 0?*) return 1;; esac
+      case "$toct" in 0?*) return 1;; esac
       while [ "${#foct}" -gt 1 ] && [ "${foct#0}" != "$foct" ]; do foct=${foct#0}; done
       while [ "${#toct}" -gt 1 ] && [ "${toct#0}" != "$toct" ]; do toct=${toct#0}; done
       rem=$((plen - (i - 1) * 8))
@@ -108,7 +116,7 @@ ax6_reload_reassert_tun_policy()
          return 1
       }
       if [ "$fake_ip_range6_enable" = "1" ] && { [ "$router_self_proxy" = "1" ] || { [ "$enable_redirect_dns" != "2" ] && [ "$en_mode" = "fake-ip" ]; }; }; then
-         while ip -6 rule del iif lo to "$fakeip_range6" lookup "$PROXY_ROUTE_TABLE" pref 1887 2>/dev/null; do :; done
+         while ip -6 rule del iif lo table "$PROXY_ROUTE_TABLE" pref 1887 2>/dev/null; do :; done
          ip -6 rule add iif lo to "$fakeip_range6" lookup "$PROXY_ROUTE_TABLE" pref 1887 || {
             LOG_ERROR "AX6 TUN policy: fake-ip6 rule restore failed"
             return 1
@@ -175,6 +183,8 @@ def check(text):
         die("inject-openclash-tun: upstream proxy_throw_route_add not patched exactly once")
     if OLD_HELPER in text or OLD_V2_MARKER in text:
         die("inject-openclash-tun: older helper (v1/v2) is present; refusing mixed helpers")
+    if text.count('\n' + NEW_REVERT_1887) != 1 or text.count(OLD_REVERT_1887):
+        die("inject-openclash-tun: revert_firewall stale-1887 cleanup missing/duplicated")
     start, body_start, end = reload_span(text)
     body = text[body_start:end]
     if body.count(APPLY_LINE) != 2:
@@ -204,6 +214,9 @@ def apply(text):
         die("inject-openclash-tun: reload_service apply anchor count is not 2")
     new_body = body.replace(APPLY_LINE, APPLY_LINE + CALL_LINE)
     new_text = text[:start] + HELPER + text[start:body_start] + new_body + text[end:]
+    if new_text.count(OLD_REVERT_1887) != 1:
+        die("inject-openclash-tun: revert_firewall 1887 anchor missing/ambiguous")
+    new_text = new_text.replace(OLD_REVERT_1887, NEW_REVERT_1887, 1)
     check(new_text)
     return new_text
 

@@ -31,6 +31,10 @@ proxy_throw_route_add()
       ip route replace throw "$cidr" table "$PROXY_ROUTE_TABLE" 2>/dev/null
    done
 }
+revert_firewall()
+{
+   ip -6 rule del iif lo to "$fakeip_range6" lookup "$PROXY_ROUTE_TABLE" pref 1887
+}
 reload_service()
 {
    get_config
@@ -107,15 +111,15 @@ for cidr in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16
 	has fakeraw0 "route replace throw $cidr table 0x162"
 done
 
-# Leading-zero octets/prefixes must not reach ash arithmetic as octal syntax.
-# The helper normalizes them to decimal; fw-check rejects them as status 2.
+# B2-02: leading-zero octets/prefixes are rejected by both fw-check and the
+# helper (no overlap -> all seven throws added, fail-safe; fw-check status2).
 run_throw '10.0.0.1/08' fake108z
-lacks fake108z 'route replace throw 10.0.0.0/8 table 0x162'
+has fake108z 'route replace throw 10.0.0.0/8 table 0x162'
 has fake108z 'route replace throw 0.0.0.0/8 table 0x162'
 run_throw '010.0.0.1/8' fake010
-lacks fake010 'route replace throw 10.0.0.0/8 table 0x162'
+has fake010 'route replace throw 10.0.0.0/8 table 0x162'
 run_throw '10.0.0.1/016' fake1016z
-lacks fake1016z 'route replace throw 10.0.0.0/8 table 0x162'
+has fake1016z 'route replace throw 10.0.0.0/8 table 0x162'
 
 # Direct shared-helper boundary checks.
 cover_rc=0
@@ -131,9 +135,9 @@ cover_rc=0
 	ax6_proxy_throw_overlap '0.0.0.0/0' '10.0.0.0/8' || exit 1
 	ax6_proxy_throw_overlap 'bad' '10.0.0.0/8' && exit 1
 	ax6_proxy_throw_overlap '0' '0.0.0.0/8' && exit 1
-	ax6_proxy_throw_overlap '10.0.0.1/08' '10.0.0.0/8' || exit 1
-	ax6_proxy_throw_overlap '010.0.0.1/8' '10.0.0.0/8' || exit 1
-	ax6_proxy_throw_overlap '10.0.0.1/016' '10.0.0.0/8' || exit 1
+	ax6_proxy_throw_overlap '10.0.0.1/08' '10.0.0.0/8' && exit 1
+	ax6_proxy_throw_overlap '010.0.0.1/8' '10.0.0.0/8' && exit 1
+	ax6_proxy_throw_overlap '10.0.0.1/016' '10.0.0.0/8' && exit 1
 	exit 0
 ) || cover_rc=$?
 test "$cover_rc" -eq 0

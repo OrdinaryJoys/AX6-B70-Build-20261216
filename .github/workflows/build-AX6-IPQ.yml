@@ -111,11 +111,13 @@ jobs:
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$openclash_init"
           python3 .github/scripts/inject-openclash-startup-reload-guards.py check "$openclash_init"
           python3 .github/scripts/inject-openclash-apply-serialization.py check "$openclash_init"
+          python3 .github/scripts/inject-openclash-state-generation.py check "$openclash_init"
           sh tests/test-openclash-v6-tun-reload-fix.sh
           sh tests/test-openclash-tun-policy-helper.sh
           sh tests/test-openclash-throw-cidr.sh
           sh tests/test-openclash-startup-reload-guards.sh
           sh tests/test-openclash-apply-lock.sh
+          sh tests/test-openclash-state-generation.sh
 
       - name: Verify tracked OpenClash inputs
         run: |
@@ -259,6 +261,7 @@ jobs:
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check image-verify/openclash-init
           python3 .github/scripts/inject-openclash-startup-reload-guards.py check image-verify/openclash-init
           python3 .github/scripts/inject-openclash-apply-serialization.py check image-verify/openclash-init
+          python3 .github/scripts/inject-openclash-state-generation.py check image-verify/openclash-init
           sh -n image-verify/openclash-init
           # Scope is local DNS redirect ingress, not every proxy/WAN chain.
           unsquashfs -cat "$rootfs" etc/sysupgrade.conf \
