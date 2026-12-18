@@ -330,6 +330,7 @@ jobs:
           chmod +x image-verify/dns-redirect-scope
           sh openwrt/tests/test-dns-redirect-scope.sh \
             "$GITHUB_WORKSPACE/image-verify/dns-redirect-scope" "$GITHUB_WORKSPACE/image-verify/dnsmasq.init"
+          sh openwrt/tests/test-rc-common-procd-cgroup.sh
           echo "Local DNS ingress and V29 rootfs contracts: PASS (not a general proxy exposure audit)"
           for required in \
             'lib/modules/.*/qca-ssdk\.ko' \
