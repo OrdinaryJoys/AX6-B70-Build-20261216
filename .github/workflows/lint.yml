@@ -552,6 +552,7 @@ jobs:
               'cmp "$dnsmasq_source/dnsmasq.init" image-verify/dnsmasq.init' \
               'cmp "$dnsmasq_source/dns-redirect-scope.sh" image-verify/dns-redirect-scope' \
               'sh openwrt/tests/test-dns-redirect-scope.sh' \
+            'sh openwrt/tests/test-rc-common-procd-cgroup.sh' \
               'Final rootfs must not preserve old DNS helper over new ROM' \
               'Final rootfs DNS helper/init must be executable'; do
               grep -Fq "$gate" "$workflow" || {

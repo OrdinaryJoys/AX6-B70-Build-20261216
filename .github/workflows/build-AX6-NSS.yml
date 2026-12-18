@@ -426,6 +426,7 @@ jobs:
           python3 openwrt/tests/test-download-cache.py
           # Local DNS redirect ingress only; this is not a general TPROXY gate.
           sh openwrt/tests/test-dns-redirect-scope.sh
+          sh openwrt/tests/test-rc-common-procd-cgroup.sh
           kernel_mk="openwrt/target/linux/generic/kernel-6.18"
           grep -Fxq 'LINUX_VERSION-6.18 = .38' "$kernel_mk" || {
             echo "::error file=$kernel_mk::AX6 source must use Linux 6.18.38"
