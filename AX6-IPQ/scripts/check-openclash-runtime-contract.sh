@@ -41,7 +41,7 @@ require_fixed "AX6 RT-08 lock-holder marker to ZeroTier bypass" 'AX6_NET_APPLY_L
 require_fixed "AX6 RT-09 IPv6 fake-ip redirect chain" 'nft add rule inet fw4 openclash_output_v6 ip6 nexthdr {tcp} ip6 daddr { "$fakeip_range6" } counter redirect to "$proxy_port"'
 require_fixed "AX6 RT-09 utun @localnetwork6 exclusion" 'iface !~ /^utun/'
 # RT-13: close apply(8)/reload(9)/procd_lock(1000) in the background subscription child.
-require_fixed "AX6 RT-13 config_choose background fd close" '( exec 8>&- 9>&- 1000>&-; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &'
+require_fixed "AX6 RT-13 config_choose background fd close" '( ax6_close_fd_if_open 8; ax6_close_fd_if_open 9; ax6_close_fd_if_open 1000; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &'
 
 # shellcheck disable=SC2016 # Match upstream's literal shell expression.
 local_upstream_count="$(grep -Fc 'uci -q add_list dhcp.@dnsmasq[0].server=127.0.0.1#"$dns_port"' "$init_script")"

@@ -77,11 +77,19 @@ ax6_stop_token_changed()
    [ ! -r "${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token}" ] || read -r ax6_stop_token_now < "${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token}"
    [ "$ax6_stop_token_now" != "${ax6_check_stop_token:-}" ]
 }
+ax6_close_fd_if_open()
+{
+   local ax6_fd=$1
+   case "$ax6_fd" in ''|*[!0-9]*) return 0 ;; esac
+   if [ -e "/proc/self/fd/$ax6_fd" ] || [ -e "/dev/fd/$ax6_fd" ]; then
+      eval "exec ${ax6_fd}>&-" 2>/dev/null || true
+   fi
+}
 ax6_apply_lock_release()
 {
    [ "${ax6_apply_lock_held:-0}" = "1" ] || return 0
    flock -u 8 2>/dev/null || true
-   { exec 8>&-; } 2>/dev/null || true
+   ax6_close_fd_if_open 8
    ax6_apply_lock_held=0
    return 0
 }
@@ -151,7 +159,7 @@ STOP_LOCKED = '''      LOG_OUT "Step 2: Delete OpenClash Firewall Rules..."
 '''
 
 START = '      check_core_status "start" &\n'
-START_NEW = '      ( ax6_apply_lock_held=0; exec 8>&- 1000>&-; check_core_status "start" ) &\n'
+START_NEW = '      ( ax6_apply_lock_held=0; ax6_close_fd_if_open 8; ax6_close_fd_if_open 1000; check_core_status "start" ) &\n'
 
 RESTORE = '''   if pidof clash >/dev/null && [ "$enable" == "1" ] && [ "$1" == "restore" ]; then
       do_run_mode
@@ -191,7 +199,8 @@ START_FAIL_NEW = '''start_fail()
    fi
    # AX6 RT-03 deadlock guard: release apply/reload/procd locks before invoking stop.
    ax6_apply_lock_release
-   { exec 9>&- 1000>&-; } 2>/dev/null || true
+   ax6_close_fd_if_open 9
+   ax6_close_fd_if_open 1000
    uci -q set openclash.config.enable=0
    uci -q commit openclash
    stop
@@ -215,7 +224,8 @@ RESTORE_NEW = '''   if pidof clash >/dev/null && [ "$enable" == "1" ] && [ "$1" 
       # procd_lock (fd 1000) and reload lock (fd 9) and keep the caller's
       # synchronous ordering. Mutation sections take the shared apply mutex.
       ax6_check_stop_token=$(cat ${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token} 2>/dev/null)
-      exec 9>&- 1000>&-
+      ax6_close_fd_if_open 9
+      ax6_close_fd_if_open 1000
       check_core_status
    fi
 '''

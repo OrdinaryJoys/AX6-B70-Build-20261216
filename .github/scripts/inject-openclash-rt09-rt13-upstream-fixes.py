@@ -53,7 +53,7 @@ RT09_WAN_NEW = (
 RT13_OLD = '      /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" &\n'
 RT13_NEW = (
     '      # AX6 RT-13: do not leak apply(8)/reload(9)/procd_lock(1000) fds to the background subscription script.\n'
-    '      ( exec 8>&- 9>&- 1000>&-; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &\n'
+    '      ( ax6_close_fd_if_open 8; ax6_close_fd_if_open 9; ax6_close_fd_if_open 1000; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &\n'
 )
 
 TRANSFORMS = (

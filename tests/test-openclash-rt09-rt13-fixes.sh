@@ -72,7 +72,7 @@ if grep -Fq "wan_ip6s=\$(ifconfig | grep 'inet6 addr'" "$TMP/target"; then
     echo 'RT-09 old all-ifconfig wan_ip6s source survived' >&2
     exit 1
 fi
-grep -Fq '( exec 8>&- 9>&- 1000>&-; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &' "$TMP/target"
+grep -Fq '( ax6_close_fd_if_open 8; ax6_close_fd_if_open 9; ax6_close_fd_if_open 1000; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &' "$TMP/target"
 
 # Idempotent apply is byte-identical; anchors removed/changed fail check.
 sha1=$(shasum -a 256 "$TMP/target" | awk '{print $1}')
@@ -157,6 +157,14 @@ cat > "$TMP/fd-driver.sh" <<'SH'
 set -eu
 line=$1
 dir=$2
+ax6_close_fd_if_open()
+{
+   local ax6_fd=$1
+   case "$ax6_fd" in ''|*[!0-9]*) return 0 ;; esac
+   if [ -e "/proc/self/fd/$ax6_fd" ] || [ -e "/dev/fd/$ax6_fd" ]; then
+      eval "exec ${ax6_fd}>&-" 2>/dev/null || true
+   fi
+}
 FD_LOG="$dir/fd.log"
 export FD_LOG
 : > "$FD_LOG"
@@ -167,7 +175,7 @@ eval "$line"
 wait
 SH
 
-fd_line=$(grep -F 'exec 8>&- 9>&- 1000>&-;' "$TMP/target")
+fd_line=$(grep -F 'ax6_close_fd_if_open 8; ax6_close_fd_if_open 9; ax6_close_fd_if_open 1000;' "$TMP/target")
 fd_line=$(printf '%s\n' "$fd_line" | sed "s|/usr/share/openclash/openclash.sh|$TMP/stub-openclash.sh|")
 sh "$TMP/fd-driver.sh" "$fd_line" "$TMP"
 for n in 8 9 1000; do
@@ -190,7 +198,7 @@ if [ "$#" -ge 1 ]; then
     python3 "$INJ" check "$1" >/dev/null
     grep -Fq 'openclash_output_v6 ip6 nexthdr {tcp} ip6 daddr { "$fakeip_range6" } counter redirect to "$proxy_port"' "$1"
     grep -Fq 'iface !~ /^utun/' "$1"
-    grep -Fq '( exec 8>&- 9>&- 1000>&-; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &' "$1"
+    grep -Fq '( ax6_close_fd_if_open 8; ax6_close_fd_if_open 9; ax6_close_fd_if_open 1000; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &' "$1"
 fi
 
 echo 'test-openclash-rt09-rt13-fixes: PASS'

@@ -34,7 +34,7 @@ AX6_NET_APPLY_LOCK_HELD="${ax6_apply_lock_held:-0}" /usr/bin/ax6-openclash-zerot
 # AX6 shared lock path /var/lock/ax6-net-apply.lock
 nft add rule inet fw4 openclash_output_v6 ip6 nexthdr {tcp} ip6 daddr { "$fakeip_range6" } counter redirect to "$proxy_port"
    wan_ip6s=$(ifconfig 2>/dev/null | awk '/^[^[:space:]]/ { iface=$1 } /inet6 addr/ && iface !~ /^utun/ { print $3 }' 2>/dev/null)
-      ( exec 8>&- 9>&- 1000>&-; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &
+      ( ax6_close_fd_if_open 8; ax6_close_fd_if_open 9; ax6_close_fd_if_open 1000; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &
 ax6_reload_reassert_tun_policy()
 {
    :
@@ -154,14 +154,14 @@ fi
 grep -Fq 'still builds localnetwork6 from every ifconfig inet6 addr' "$TMP/old-wan-rt09.log"
 
 # RT-13: missing fd-closing form and duplicate subscription dispatch are rejected.
-sed '/( exec 8>&- 9>&- 1000>&-;/d' "$TMP/openclash-good" > "$TMP/no-rt13-fd"
+sed '/( ax6_close_fd_if_open 8; ax6_close_fd_if_open 9; ax6_close_fd_if_open 1000;/d' "$TMP/openclash-good" > "$TMP/no-rt13-fd"
 if "$GATE" "$TMP/no-rt13-fd" > "$TMP/no-rt13-fd.log" 2>&1; then
     echo 'runtime contract gate accepted subscription dispatch without fd close' >&2
     exit 1
 fi
 grep -Fq 'AX6 RT-13 config_choose background fd close' "$TMP/no-rt13-fd.log"
 
-{ cat "$TMP/openclash-good"; printf '%s\n' '      ( exec 8>&- 9>&- 1000>&-; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &'; } > "$TMP/dup-rt13"
+{ cat "$TMP/openclash-good"; printf '%s\n' '      ( ax6_close_fd_if_open 8; ax6_close_fd_if_open 9; ax6_close_fd_if_open 1000; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &'; } > "$TMP/dup-rt13"
 if "$GATE" "$TMP/dup-rt13" > "$TMP/dup-rt13.log" 2>&1; then
     echo 'runtime contract gate accepted duplicate subscription dispatch' >&2
     exit 1
