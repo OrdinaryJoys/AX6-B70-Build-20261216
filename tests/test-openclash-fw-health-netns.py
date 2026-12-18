@@ -108,7 +108,10 @@ table inet fw4 {
                             if family == 6 and v6mode in (2, 3):
                                 ns('ip', '-6', 'rule', 'add', 'priority', '1887', 'iif', 'lo',
                                    'to', 'fdfe:dcba:9876::1/64', 'lookup', '0x162')
-                            if family == 4 and (tun or mixed):
+                            # B80/B-01: init adds proxy throw routes for every
+                            # mark4 mode (this harness passes udp=1, so all
+                            # three modes need them), not just TUN/mix.
+                            if family == 4:
                                 for cidr in ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
                                              '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16'):
                                     ns('ip', '-4', 'route', 'add', 'throw', cidr, 'table', '0x162')
