@@ -100,6 +100,13 @@ has fake19224 'route replace throw 10.0.0.0/8 table 0x162'
 run_throw '0.0.0.0/0' fakezero
 test ! -s "$TMP/fakezero.log"
 
+# raw0 means the fake-ip prefix is unknown: all seven throws must be added,
+# matching fw-check's raw0 expectation (C2AB-01).
+run_throw '0' fakeraw0
+for cidr in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16; do
+	has fakeraw0 "route replace throw $cidr table 0x162"
+done
+
 # Leading-zero octets/prefixes must not reach ash arithmetic as octal syntax.
 # The helper normalizes them to decimal; fw-check rejects them as status 2.
 run_throw '10.0.0.1/08' fake108z
@@ -123,6 +130,7 @@ cover_rc=0
 	ax6_proxy_throw_overlap '10.0.0.1/32' '10.0.1.0/24' && exit 1
 	ax6_proxy_throw_overlap '0.0.0.0/0' '10.0.0.0/8' || exit 1
 	ax6_proxy_throw_overlap 'bad' '10.0.0.0/8' && exit 1
+	ax6_proxy_throw_overlap '0' '0.0.0.0/8' && exit 1
 	ax6_proxy_throw_overlap '10.0.0.1/08' '10.0.0.0/8' || exit 1
 	ax6_proxy_throw_overlap '010.0.0.1/8' '10.0.0.0/8' || exit 1
 	ax6_proxy_throw_overlap '10.0.0.1/016' '10.0.0.0/8' || exit 1

@@ -28,6 +28,7 @@ HELPER = '''# AX6 TUN policy reassert v3 begin
 ax6_proxy_throw_overlap()
 {
    local f=$1 t=$2 flen tlen plen i rem mask foct toct
+   [ "$f" = "0" ] && return 1
    case "$f" in */*) flen=${f#*/}; f=${f%/*};; *) flen=32;; esac
    case "$t" in */*) tlen=${t#*/}; t=${t%/*};; *) tlen=32;; esac
    case "$flen" in ''|*[!0-9]*) return 1;; esac
