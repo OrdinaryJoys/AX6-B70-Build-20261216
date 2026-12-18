@@ -1374,6 +1374,7 @@ jobs:
           grep -Fq 'flock -n 7' "$zt_reconcile"
           grep -Fq 'flock -n 7' "$zt_bypass"
           grep -Fq 'AX6_NET_APPLY_LOCK_HELD' "$zt_bypass"
+          # shellcheck disable=SC2016 # Match the legacy unbounded lock line.
           if grep -Fq 'lock "$LOCK_FILE"' "$zt_reconcile" "$zt_bypass"; then
             echo "::error::ZeroTier helpers must not use the unbounded /bin/lock utility"
             exit 1

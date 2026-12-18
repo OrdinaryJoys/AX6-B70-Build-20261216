@@ -511,6 +511,7 @@ jobs:
           grep -Fq '/var/lock/ax6-net-apply.lock' image-verify/ax6-zerotier-reconcile
           grep -Fq 'flock -n 7' image-verify/ax6-zerotier-reconcile
           grep -Fq 'flock -n 7' image-verify/ax6-openclash-zerotier-bypass
+          # shellcheck disable=SC2016 # Match the legacy unbounded lock line.
           if grep -Fq 'lock "$LOCK_FILE"' image-verify/ax6-zerotier-reconcile image-verify/ax6-openclash-zerotier-bypass; then
             echo "::error::Final rootfs ZeroTier helper still uses the unbounded /bin/lock utility"
             exit 1
