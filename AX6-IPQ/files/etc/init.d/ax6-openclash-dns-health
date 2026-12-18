@@ -16,11 +16,8 @@ start_service() {
 	procd_close_instance
 }
 
-service_triggers() {
-	procd_add_reload_trigger openclash dhcp
-}
-
+# RT-04: Do not register a reload trigger on the supervised service; under cgroup v2,
+# triggering stop+start from inside our own restart path self-kills this watchdog.
 reload_service() {
-	stop
-	start
+	return 0
 }

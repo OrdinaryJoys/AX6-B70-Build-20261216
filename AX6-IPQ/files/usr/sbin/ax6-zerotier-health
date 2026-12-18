@@ -237,11 +237,19 @@ case "${1:-}" in
 	*) usage >&2; exit 64 ;;
 esac
 
+STOP_REQUESTED=0
+SLEEP_PID=
 if [ "$mode" = daemon ]; then
-	while :; do
+	trap 'STOP_REQUESTED=1; [ -n "${SLEEP_PID:-}" ] && kill "$SLEEP_PID" 2>/dev/null || true' HUP INT TERM
+	while [ "$STOP_REQUESTED" -eq 0 ]; do
 		health_once || true
-		sleep "$INTERVAL"
+		[ "$STOP_REQUESTED" -eq 0 ] || break
+		sleep "$INTERVAL" &
+		SLEEP_PID=$!
+		wait "$SLEEP_PID" 2>/dev/null || true
+		SLEEP_PID=
 	done
+	exit 0
 fi
 
 health_once

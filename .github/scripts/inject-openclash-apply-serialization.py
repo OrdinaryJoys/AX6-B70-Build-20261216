@@ -33,7 +33,10 @@ Usage:
   inject-openclash-apply-serialization.py apply <openclash-init>
   inject-openclash-apply-serialization.py check <openclash-init>
 """
+import os
+import stat
 import sys
+import tempfile
 
 BEGIN = "# AX6 apply serialization v1 begin"
 END = "# AX6 apply serialization v1 end"
@@ -135,7 +138,9 @@ STOP = '''      LOG_OUT "Step 2: Delete OpenClash Firewall Rules..."
       revert_firewall
 '''
 STOP_LOCKED = '''      LOG_OUT "Step 2: Delete OpenClash Firewall Rules..."
-      ax6_apply_lock_acquire || return $?
+      if ! ax6_apply_lock_acquire; then
+         LOG_WARN "AX6 stop_service: apply lock busy after timeout; proceeding with cleanup"
+      fi
       revert_firewall
 '''
 
@@ -175,8 +180,12 @@ START_FAIL_NEW = '''start_fail()
    [ ! -r ${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token} ] || read -r ax6_now_stop_token < ${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token}
    if [ "$ax6_now_stop_token" != "${ax6_check_stop_token:-}" ]; then
       LOG_WARN "stop requested during core check; exit without disabling OpenClash"
+      ax6_apply_lock_release
       exit 0
    fi
+   # AX6 RT-03 deadlock guard: release apply/reload/procd locks before invoking stop.
+   ax6_apply_lock_release
+   { exec 9>&- 1000>&-; } 2>/dev/null || true
    uci -q set openclash.config.enable=0
    uci -q commit openclash
    stop
@@ -234,8 +243,8 @@ def check(text):
         die("inject-apply-lock: background start reload release missing/duplicated")
     if text.count(RESTORE_NEW) != 1:
         die("inject-apply-lock: synchronous restore branch missing/duplicated")
-    if text.count("ax6_apply_lock_release()") != 1 or text.count("   ax6_apply_lock_release\n") != 1:
-        die("inject-apply-lock: start_service apply lock release missing/duplicated")
+    if text.count("ax6_apply_lock_release()") != 1 or text.count("   ax6_apply_lock_release\n") != 3:
+        die("inject-apply-lock: start_service/start_fail apply lock release missing/duplicated")
     if text.count(START_SERVICE_LOCKED) != 1:
         die("inject-apply-lock: start_service header release block missing/duplicated")
     if text.count(START_FAIL_NEW) != 1 or text.count(STOP_HEAD_NEW) != 1:
@@ -288,26 +297,30 @@ def main():
             check(text)
             print("inject-apply-lock: check PASS")
             return 0
-        import stat as _stat
-        _mode = _stat.S_IMODE(os.stat(target).st_mode)
+        _mode = stat.S_IMODE(os.stat(target).st_mode)
         out = apply(text)
     except SystemExit:
         return 2
+    directory = os.path.dirname(os.path.abspath(target))
+    fd, tmp = tempfile.mkstemp(prefix=".openclash-applylock.", dir=directory)
     try:
-        with open(target + ".tmp", "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(out)
-        os.replace(target + ".tmp", target)
-        try:
-            os.chmod(target, _mode)
-        except OSError:
-            pass
+        os.chmod(tmp, _mode)
+        os.replace(tmp, target)
+        tmp = None
     except OSError as exc:
         sys.stderr.write("cannot write %s: %s\n" % (target, exc))
         return 2
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     print("inject-apply-lock: applied")
     return 0
 
 
 if __name__ == "__main__":
-    import os
     sys.exit(main())

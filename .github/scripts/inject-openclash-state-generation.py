@@ -11,7 +11,9 @@
 - fw-health can defer repair while generation != applied and published_at is
   newer than 120s (A-02); old state files without generation remain valid.
 """
+import os
 import sys
+import tempfile
 
 BEGIN = "# AX6 state generation v1 begin"
 END = "# AX6 state generation v1 end"
@@ -44,6 +46,7 @@ ax6_publish_effective_state()
    local ax6_effective_state=${AX6_FW_EFFECTIVE_STATE:-/tmp/ax6-openclash-effective.state}
    local ax6_effective_tmp="${ax6_effective_state}.tmp.$$"
    local ax6_raw_en_mode ax6_gen ax6_old_gen ax6_old_applied ax6_applied ax6_published_at
+   AX6_EFFECTIVE_GEN=
    ax6_raw_en_mode=$(uci_get_config "en_mode")
    ax6_published_at=$(cut -d. -f1 /proc/uptime 2>/dev/null)
    case "$ax6_published_at" in ''|*[!0-9]*) ax6_published_at=0 ;; esac
@@ -85,16 +88,22 @@ ax6_publish_effective_state()
       return 1
    fi
    rm -f "$ax6_effective_tmp" 2>/dev/null
+   AX6_EFFECTIVE_GEN="$ax6_gen"
    return 0
 }
 ax6_mark_effective_state_applied()
 {
    local ax6_effective_state=${AX6_FW_EFFECTIVE_STATE:-/tmp/ax6-openclash-effective.state}
    local ax6_effective_tmp="${ax6_effective_state}.applied.$$"
+   local ax6_expected_gen=${1:-${AX6_EFFECTIVE_GEN:-}}
    local ax6_gen
    [ -r "$ax6_effective_state" ] || return 0
    ax6_gen=$(sed -n 's/^generation=//p' "$ax6_effective_state" 2>/dev/null | head -n 1)
    [ -n "$ax6_gen" ] || return 0
+   if [ -n "$ax6_expected_gen" ] && [ "$ax6_expected_gen" != "$ax6_gen" ]; then
+      LOG_WARN "AX6 effective state superseded ($ax6_expected_gen != $ax6_gen); skip applied stamp"
+      return 0
+   fi
    sed "s/^applied=.*/applied=$ax6_gen/" "$ax6_effective_state" > "$ax6_effective_tmp" 2>/dev/null || { rm -f "$ax6_effective_tmp" 2>/dev/null; return 1; }
    chmod 644 "$ax6_effective_tmp" 2>/dev/null && mv -f "$ax6_effective_tmp" "$ax6_effective_state" 2>/dev/null || { rm -f "$ax6_effective_tmp" 2>/dev/null; return 1; }
    return 0
@@ -168,27 +177,30 @@ def main():
     try:
         if mode == "check":
             check(text); print("inject-state-generation: check PASS"); return 0
-        import os as _os
-        _mode = _os.stat(target).st_mode & 0o7777
+        _mode = os.stat(target).st_mode & 0o7777
         out = apply(text)
     except SystemExit:
         return 2
+    directory = os.path.dirname(os.path.abspath(target))
+    fd, tmp = tempfile.mkstemp(prefix=".openclash-stategen.", dir=directory)
     try:
-        with open(target + ".tmp", "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(out)
-        import os as _os
-        _os.replace(target + ".tmp", target)
-        try:
-            _os.chmod(target, _mode)
-        except OSError:
-            pass
+        os.chmod(tmp, _mode)
+        os.replace(tmp, target)
+        tmp = None
     except OSError as exc:
         sys.stderr.write("cannot write %s: %s\n" % (target, exc))
         return 2
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     print("inject-state-generation: applied")
     return 0
 
 
 if __name__ == "__main__":
-    import os
     sys.exit(main())

@@ -29,42 +29,53 @@ HELPER = '''# AX6 TUN policy reassert v3 begin
 #   IPv6 (ipv6_mode 2|3): default dev utun + fwmark 1888 + conditional fake-ip6 1887
 ax6_proxy_throw_overlap()
 {
-   local f=$1 t=$2 flen tlen plen i rem mask foct toct
+   local f=$1 t=$2 flen tlen plen rem mask
+   local f1 f2 f3 f4 t1 t2 t3 t4 r1 r2 oct
    [ "$f" = "0" ] && return 1
-   case "$f" in */*) flen=${f#*/}; f=${f%/*};; *) flen=32;; esac
-   case "$t" in */*) tlen=${t#*/}; t=${t%/*};; *) tlen=32;; esac
-   case "$flen" in ''|*[!0-9]*) return 1;; esac
-   case "$tlen" in ''|*[!0-9]*) return 1;; esac
-   # B2-02: match fw-check's leading-zero rejection. Such a prefix is invalid
-   # for both implementations (helper returns "not overlapping" -> all throws).
-   case "$flen" in 0?*) return 1;; esac
-   case "$tlen" in 0?*) return 1;; esac
-   while [ "${#flen}" -gt 1 ] && [ "${flen#0}" != "$flen" ]; do flen=${flen#0}; done
-   while [ "${#tlen}" -gt 1 ] && [ "${tlen#0}" != "$tlen" ]; do tlen=${tlen#0}; done
+   case "$f" in */*/*) return 1;; */*) flen=${f#*/}; f=${f%/*};; *) flen=32;; esac
+   case "$t" in */*/*) return 1;; */*) tlen=${t#*/}; t=${t%/*};; *) tlen=32;; esac
+   case "$flen" in ''|*[!0-9]*|0?*) return 1;; esac
+   case "$tlen" in ''|*[!0-9]*|0?*) return 1;; esac
    [ "$flen" -le 32 ] && [ "$tlen" -le 32 ] || return 1
-   if [ "$flen" -le "$tlen" ]; then plen=$flen; else plen=$tlen; fi
-   i=0
-   while [ "$i" -lt 4 ]; do
-      i=$((i + 1))
-      foct=$(printf '%s\n' "$f" | cut -d. -f"$i")
-      toct=$(printf '%s\n' "$t" | cut -d. -f"$i")
-      case "$foct" in ''|*[!0-9]*) return 1;; esac
-      case "$toct" in ''|*[!0-9]*) return 1;; esac
-      case "$foct" in 0?*) return 1;; esac
-      case "$toct" in 0?*) return 1;; esac
-      while [ "${#foct}" -gt 1 ] && [ "${foct#0}" != "$foct" ]; do foct=${foct#0}; done
-      while [ "${#toct}" -gt 1 ] && [ "${toct#0}" != "$toct" ]; do toct=${toct#0}; done
-      rem=$((plen - (i - 1) * 8))
-      [ "$rem" -gt 0 ] || break
-      if [ "$rem" -ge 8 ]; then
-         [ "$foct" = "$toct" ] || return 1
-      else
-         mask=$((256 - (1 << (8 - rem))))
-         [ $((foct & mask)) -eq $((toct & mask)) ] || return 1
-         break
-      fi
+   # RT-07 + PERF-U1: pure-POSIX 0-fork strict 4-octet parser (0..255, no leading zeros,
+   # no extra/missing dots, validates all 4 octets even when plen < 32).
+   f1=${f%%.*}; r1=${f#*.}; [ "$r1" != "$f" ] || return 1
+   f2=${r1%%.*}; r2=${r1#*.}; [ "$r2" != "$r1" ] || return 1
+   f3=${r2%%.*}; f4=${r2#*.}; [ "$f4" != "$r2" ] || return 1
+   case "$f4" in *.*) return 1;; esac
+   t1=${t%%.*}; r1=${t#*.}; [ "$r1" != "$t" ] || return 1
+   t2=${r1%%.*}; r2=${r1#*.}; [ "$r2" != "$r1" ] || return 1
+   t3=${r2%%.*}; t4=${r2#*.}; [ "$t4" != "$r2" ] || return 1
+   case "$t4" in *.*) return 1;; esac
+   for oct in "$f1" "$f2" "$f3" "$f4" "$t1" "$t2" "$t3" "$t4"; do
+      case "$oct" in ''|*[!0-9]*|0?*) return 1;; esac
+      [ "$oct" -le 255 ] || return 1
    done
-   return 0
+   if [ "$flen" -le "$tlen" ]; then plen=$flen; else plen=$tlen; fi
+   [ "$plen" -eq 0 ] && return 0
+   if [ "$plen" -lt 8 ]; then
+      mask=$((256 - (1 << (8 - plen))))
+      [ $((f1 & mask)) -eq $((t1 & mask)) ] && return 0 || return 1
+   fi
+   [ "$f1" -eq "$t1" ] || return 1
+   rem=$((plen - 8)); [ "$rem" -eq 0 ] && return 0
+   if [ "$rem" -lt 8 ]; then
+      mask=$((256 - (1 << (8 - rem))))
+      [ $((f2 & mask)) -eq $((t2 & mask)) ] && return 0 || return 1
+   fi
+   [ "$f2" -eq "$t2" ] || return 1
+   rem=$((plen - 16)); [ "$rem" -eq 0 ] && return 0
+   if [ "$rem" -lt 8 ]; then
+      mask=$((256 - (1 << (8 - rem))))
+      [ $((f3 & mask)) -eq $((t3 & mask)) ] && return 0 || return 1
+   fi
+   [ "$f3" -eq "$t3" ] || return 1
+   rem=$((plen - 24)); [ "$rem" -eq 0 ] && return 0
+   if [ "$rem" -lt 8 ]; then
+      mask=$((256 - (1 << (8 - rem))))
+      [ $((f4 & mask)) -eq $((t4 & mask)) ] && return 0 || return 1
+   fi
+   [ "$f4" -eq "$t4" ]
 }
 
 ax6_cleanup_owned_1887()

@@ -10,7 +10,10 @@ QUERY_TIMEOUT="${QUERY_TIMEOUT:-3}"
 STARTUP_GRACE="${STARTUP_GRACE:-60}"
 FAILURE_THRESHOLD="${FAILURE_THRESHOLD:-3}"
 RESTART_COOLDOWN="${RESTART_COOLDOWN:-300}"
+PROC_ROUTE_FILE="${PROC_ROUTE_FILE:-/proc/net/route}"
 DRY_RUN=0
+STOP_REQUESTED=0
+SLEEP_PID=
 
 log_notice() {
 	logger -t ax6-openclash-dns-health "$1" 2>/dev/null || true
@@ -79,21 +82,23 @@ probe_one_dns() {
 	"$NSLOOKUP_BIN" -type=a -port="$DNS_PORT" "$probe_name" 127.0.0.1 \
 		>/dev/null 2>&1 &
 	probe_pid=$!
-	remaining="$QUERY_TIMEOUT"
-	while [ "$remaining" -gt 0 ]; do
-		if ! kill -0 "$probe_pid" 2>/dev/null; then
-			wait "$probe_pid"
-			return
-		fi
-		sleep 1
-		remaining=$((remaining - 1))
-	done
-	if kill -0 "$probe_pid" 2>/dev/null; then
-		kill "$probe_pid" 2>/dev/null || true
-		wait "$probe_pid" 2>/dev/null || true
-		return 1
-	fi
-	wait "$probe_pid"
+	(
+		sleep "$QUERY_TIMEOUT" &
+		spid=$!
+		trap 'kill "$spid" 2>/dev/null; exit 0' TERM INT
+		wait "$spid" 2>/dev/null && kill "$probe_pid" 2>/dev/null || true
+	) >/dev/null 2>&1 &
+	timer_pid=$!
+	wait "$probe_pid" 2>/dev/null
+	rc=$?
+	kill "$timer_pid" 2>/dev/null || true
+	wait "$timer_pid" 2>/dev/null || true
+	return "$rc"
+}
+
+wan_default_route_present() {
+	[ -r "$PROC_ROUTE_FILE" ] || return 0
+	awk 'NR > 1 && $2 == "00000000" { found = 1; exit 0 } END { exit(found ? 0 : 1) }' "$PROC_ROUTE_FILE" 2>/dev/null
 }
 
 probe_dns() {
@@ -153,6 +158,11 @@ health_once() {
 		return 1
 	fi
 
+	if ! wan_default_route_present; then
+		log_error "WAN default route absent; suppressing OpenClash restart after ${failures} DNS failures (${FAILED_PROBE_NAME:-unknown})"
+		return 1
+	fi
+
 	if [ "$DRY_RUN" -eq 1 ]; then
 		log_notice "dry-run: would restart OpenClash after ${failures} failed DNS probes (${FAILED_PROBE_NAME:-unknown})"
 		return 1
@@ -185,10 +195,16 @@ case "${1:-}" in
 esac
 
 if [ "$mode" = daemon ]; then
-	while :; do
+	trap 'STOP_REQUESTED=1; [ -n "${SLEEP_PID:-}" ] && kill "$SLEEP_PID" 2>/dev/null || true' HUP INT TERM
+	while [ "$STOP_REQUESTED" -eq 0 ]; do
 		health_once || true
-		sleep "$INTERVAL"
+		[ "$STOP_REQUESTED" -eq 0 ] || break
+		sleep "$INTERVAL" &
+		SLEEP_PID=$!
+		wait "$SLEEP_PID" 2>/dev/null || true
+		SLEEP_PID=
 	done
+	exit 0
 fi
 
 health_once

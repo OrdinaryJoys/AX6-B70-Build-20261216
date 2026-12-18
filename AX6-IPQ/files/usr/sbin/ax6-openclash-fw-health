@@ -18,12 +18,16 @@ MAX_REPAIR_ATTEMPTS=${AX6_FW_MAX_REPAIR_ATTEMPTS:-3}
 
 log() { logger -t ax6-openclash-fw-health "$*"; }
 UCI_PREFIX=openclash.config
-get() { "$UCI" -q get "$UCI_PREFIX.$1" || "$UCI" -q get "openclash.config.$1"; }
+get() {
+	"$UCI" -q get "$UCI_PREFIX.$1" && return 0
+	[ "$UCI_PREFIX" = "openclash.config" ] && return 1
+	"$UCI" -q get "openclash.config.$1"
+}
 # Match OpenClash get_config's YAML fallback when the UCI value is the "0" sentinel.
 yaml_dns_value() {
 	cfg_file=$("$UCI" -q get "$UCI_PREFIX.config_path" 2>/dev/null) || cfg_file=$("$UCI" -q get openclash.config.config_path 2>/dev/null)
 	[ -n "$cfg_file" ] && [ -r "$cfg_file" ] || return 1
-	sed -n "s/^[[:space:]]*${1}:[[:space:]]*//p" "$cfg_file" 2>/dev/null | head -n 1 | tr -d "\"'"
+	sed -n "s/^[[:space:]]*${1}:[[:space:]]*//p" "$cfg_file" 2>/dev/null | head -n 1 | tr -d '\r' | sed -e 's/[[:space:]]#.*$//' -e 's/^#.*$//' -e 's/[[:space:]]*$//' | tr -d "\"'"
 }
 unavailable() { DIAGNOSTIC="UNVERIFIED: $*"; printf '%s\n' "$DIAGNOSTIC" >&2; return 2; }
 
@@ -53,7 +57,7 @@ fingerprint() {
 		[ -n "$state_hash" ] || state_hash=$(sha256sum "$EFFECTIVE_STATE" 2>/dev/null | cut -d ' ' -f 1)
 	fi
 	yaml_hash=
-	yaml_file=$("$UCI" -q get openclash.config.config_path 2>/dev/null) || yaml_file=
+	yaml_file=$(get config_path 2>/dev/null) || yaml_file=
 	[ -n "$yaml_file" ] && [ -r "$yaml_file" ] && yaml_hash=$(sha256sum "$yaml_file" 2>/dev/null | cut -d ' ' -f 1)
 	printf '%s\n%s\n%s\n' "$configuration" "$state_hash" "$yaml_hash" | sha256sum | cut -d ' ' -f 1
 }
@@ -72,29 +76,9 @@ probe() {
 	contract || { unavailable 'init contract absent/changed (possible plugin replacement)'; return 2; }
 	before=$(fingerprint) || return 2
 	init_before=$(sha256sum "$INIT" | cut -d ' ' -f 1) || return 2
-	mode=$(get en_mode) || return 2
-	v6=$(get ipv6_enable) || return 2
-	v6mode=$(get ipv6_mode) || v6mode=0
-	udp=$(get enable_udp_proxy) || return 2
-	v6udp=$(get enable_v6_udp_proxy) || v6udp=0
-	fakeip_range=$(get fakeip_range) || fakeip_range=0
-	fakeip_range6=$(get fakeip_range6) || fakeip_range6=0
-	router_self_proxy=$(get router_self_proxy) || router_self_proxy=1
-	enable_redirect_dns=$(get enable_redirect_dns) || enable_redirect_dns=1
-	[ -n "$fakeip_range" ] || fakeip_range=0
-	[ -n "$fakeip_range6" ] || fakeip_range6=0
-	[ -n "$router_self_proxy" ] || router_self_proxy=1
-	[ -n "$enable_redirect_dns" ] || enable_redirect_dns=1
-	if [ "$fakeip_range" = "0" ]; then
-		fakeip_range=$(yaml_dns_value 'fake-ip-range' || true)
-		[ -n "$fakeip_range" ] || fakeip_range=198.18.0.1/16
-	fi
-	if [ "$fakeip_range6" = "0" ]; then
-		fakeip_range6=$(yaml_dns_value 'fake-ip-range6' || true)
-		[ -n "$fakeip_range6" ] || fakeip_range6=0
-	fi
-	# Prefer the effective values published by get_config (B78 init); fall back
-	# to the UCI/YAML resolver above when the state file is absent (older init).
+	# PERF-U1: Read effective state first (B78+ init); only fall back to 10+ UCI/YAML
+	# subprocess calls when the effective state snapshot is absent or incomplete.
+	used_effective_state=0
 	if [ -r "$EFFECTIVE_STATE" ]; then
 		st_en_mode= st_ipv6_enable= st_ipv6_mode= st_udp= st_v6udp=
 		st_fakeip_range= st_fakeip_range6= st_fake6_enable=
@@ -131,6 +115,7 @@ probe() {
 			router_self_proxy=$st_router_self_proxy
 			enable_redirect_dns=$st_redirect
 			[ "$st_fake6_enable" = "1" ] || fakeip_range6=0
+			used_effective_state=1
 			if [ -n "$st_generation" ] && [ "$st_applied" != "$st_generation" ]; then
 				now_up=$(cut -d. -f1 "$UPTIME" 2>/dev/null || true)
 				case "$now_up" in ''|*[!0-9]*) now_up=0 ;; esac
@@ -143,11 +128,34 @@ probe() {
 			fi
 		fi
 	fi
+	if [ "$used_effective_state" -eq 0 ]; then
+		mode=$(get en_mode) || return 2
+		v6=$(get ipv6_enable) || return 2
+		v6mode=$(get ipv6_mode) || v6mode=0
+		udp=$(get enable_udp_proxy) || return 2
+		v6udp=$(get enable_v6_udp_proxy) || v6udp=0
+		fakeip_range=$(get fakeip_range) || fakeip_range=0
+		fakeip_range6=$(get fakeip_range6) || fakeip_range6=0
+		router_self_proxy=$(get router_self_proxy) || router_self_proxy=1
+		enable_redirect_dns=$(get enable_redirect_dns) || enable_redirect_dns=1
+		[ -n "$fakeip_range" ] || fakeip_range=0
+		[ -n "$fakeip_range6" ] || fakeip_range6=0
+		[ -n "$router_self_proxy" ] || router_self_proxy=1
+		[ -n "$enable_redirect_dns" ] || enable_redirect_dns=1
+		if [ "$fakeip_range" = "0" ]; then
+			fakeip_range=$(yaml_dns_value 'fake-ip-range' || true)
+			[ -n "$fakeip_range" ] || fakeip_range=198.18.0.1/16
+		fi
+		if [ "$fakeip_range6" = "0" ]; then
+			fakeip_range6=$(yaml_dns_value 'fake-ip-range6' || true)
+			[ -n "$fakeip_range6" ] || fakeip_range6=0
+		fi
+	fi
 	scope=$("$SCOPE") || { unavailable 'LAN identity unresolved'; return 2; }
 	# nft can render iif as a name even with -n. Bracket its RTM_GETLINK
 	# lookup with identity snapshots; the validator rejects changes/ambiguity.
 	links_before=$("$IP" -j link show) || { unavailable 'interface snapshot unavailable'; return 2; }
-	rules=$("$NFT" -j -n list table inet fw4) || { unavailable 'fw4 snapshot unavailable'; return 2; }
+	rules=$("$NFT" -j -n -t list table inet fw4) || { unavailable 'fw4 snapshot unavailable'; return 2; }
 	# Query all tables: querying an absent 0x162 table itself can exit nonzero.
 	# The validator selects table 354, so absence is repairable, not unreadable.
 	rule4=$("$IP" -j -4 rule show) && route4=$("$IP" -j -4 route show table all) && \

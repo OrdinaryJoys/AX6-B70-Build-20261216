@@ -139,7 +139,7 @@ def entries(text, scoped=False):
 
 
 def check(text):
-    if (text.count(HELPERS) != 1 and text.count(HELPERS_NEW) != 1) or text.count(START + CALL) != 1:
+    if (text.count(HELPERS) + text.count(HELPERS_NEW) != 1) or text.count(START + CALL) != 1:
         raise ValueError('Proxy scope helper or ordering changed')
     firewall_callers(text, scoped=True)
     entries(text, scoped=True)

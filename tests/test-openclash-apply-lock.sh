@@ -84,7 +84,8 @@ sh -n "$TMP/target"
 
 # Structurally required transformations.
 grep -Fq 'ax6_apply_lock_acquire()' "$TMP/target"
-test "$(grep -Fc 'ax6_apply_lock_acquire || return' "$TMP/target")" -ge 6
+test "$(grep -Fc 'ax6_apply_lock_acquire || return' "$TMP/target")" -ge 5
+grep -Fq 'if ! ax6_apply_lock_acquire; then' "$TMP/target"
 grep -Fq '( ax6_apply_lock_held=0; exec 8>&- 1000>&-; check_core_status "start" ) &' "$TMP/target"
 grep -Fq '      exec 9>&- 1000>&-' "$TMP/target"
 grep -Fq '   ax6_apply_lock_release' "$TMP/target"

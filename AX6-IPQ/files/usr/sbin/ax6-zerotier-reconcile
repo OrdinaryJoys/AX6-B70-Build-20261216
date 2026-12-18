@@ -111,15 +111,28 @@ release_lock() {
 	LOCK_HELD=0
 }
 
-cleanup() {
+cleanup_work_files() {
 	for file in $WORK_FILES; do
 		rm -f "$file"
 	done
+	WORK_FILES=
+}
+
+cleanup() {
+	cleanup_work_files
 	release_lock
 }
 
+STOP_REQUESTED=0
+SLEEP_PID=
+handle_signal() {
+	STOP_REQUESTED=1
+	[ -n "${SLEEP_PID:-}" ] && kill "$SLEEP_PID" 2>/dev/null || true
+	[ "${mode:-once}" = daemon ] || exit 0
+}
+
 trap cleanup EXIT
-trap 'exit 0' HUP INT TERM
+trap handle_signal HUP INT TERM
 
 is_owned_rule() {
 	case "$1" in
@@ -408,6 +421,7 @@ reconcile_once() {
 		sync_rules 0 0 0 0 || status=1
 		sync_bypass --cleanup || status=1
 		[ "$DRY_RUN" -eq 1 ] || rm -f "$STATE_FILE"
+		cleanup_work_files
 		release_lock
 		return "$status"
 	fi
@@ -415,6 +429,7 @@ reconcile_once() {
 	acquire_lock || return 0
 	settings="$(read_stable_settings)" || {
 		log_error "cannot read stable ZeroTier daemon ports; retaining last valid rules"
+		cleanup_work_files
 		release_lock
 		return 1
 	}
@@ -427,6 +442,7 @@ reconcile_once() {
 	sync_rules 1 "$primary" "$secondary" "$tertiary" || status=1
 	sync_bypass --sync "$primary" "$secondary" "$tertiary" || status=1
 	[ "$status" -ne 0 ] || write_state "$settings" || status=1
+	cleanup_work_files
 	release_lock
 	return "$status"
 }
@@ -445,10 +461,15 @@ case "${1:-}" in
 esac
 
 if [ "$mode" = daemon ]; then
-	while :; do
+	while [ "$STOP_REQUESTED" -eq 0 ]; do
 		reconcile_once || true
-		sleep "$INTERVAL"
+		[ "$STOP_REQUESTED" -eq 0 ] || break
+		sleep "$INTERVAL" &
+		SLEEP_PID=$!
+		wait "$SLEEP_PID" 2>/dev/null || true
+		SLEEP_PID=
 	done
+	exit 0
 fi
 
 reconcile_once
