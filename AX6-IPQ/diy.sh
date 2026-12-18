@@ -6,6 +6,14 @@ REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 
 # Reject unsupported source variants before cloning or downloading packages.
 sh "$REPO_ROOT/.github/scripts/verify-ax6-dns-source.sh" "$PWD"
+# B83: source-tree curl 8.24 override replaces the packages-feed curl. Remove
+# the installed feed package link so Kconfig does not see duplicate Package/libcurl
+# definitions (which triggers a recursive dependency and blocks defconfig).
+if [ -L package/feeds/packages/curl ] || [ -d package/feeds/packages/curl ]; then
+  rm -rf package/feeds/packages/curl
+  echo "[diy.sh] Removed packages-feed curl in favour of source-tree curl 8.24 override"
+fi
+
 
 # Add packages from the verified build lock exported by the workflow.
 clone_locked() {
