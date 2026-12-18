@@ -92,6 +92,16 @@ has fake192 'route replace throw 10.0.0.0/8 table 0x162'
 run_throw '0.0.0.0/0' fakezero
 test ! -s "$TMP/fakezero.log"
 
+# Leading-zero octets/prefixes must not reach ash arithmetic as octal syntax.
+# The helper normalizes them to decimal; fw-check rejects them as status 2.
+run_throw '10.0.0.1/08' fake108z
+lacks fake108z 'route replace throw 10.0.0.0/8 table 0x162'
+has fake108z 'route replace throw 0.0.0.0/8 table 0x162'
+run_throw '010.0.0.1/8' fake010
+lacks fake010 'route replace throw 10.0.0.0/8 table 0x162'
+run_throw '10.0.0.1/016' fake1016z
+has fake1016z 'route replace throw 10.0.0.0/8 table 0x162'
+
 # Direct shared-helper boundary checks.
 cover_rc=0
 (
@@ -103,6 +113,9 @@ cover_rc=0
 	ax6_proxy_throw_covered '198.18.0.1/16' '10.0.0.0/8' && exit 1
 	ax6_proxy_throw_covered '0.0.0.0/0' '10.0.0.0/8' || exit 1
 	ax6_proxy_throw_covered 'bad' '10.0.0.0/8' && exit 1
+	ax6_proxy_throw_covered '10.0.0.1/08' '10.0.0.0/8' || exit 1
+	ax6_proxy_throw_covered '010.0.0.1/8' '10.0.0.0/8' || exit 1
+	ax6_proxy_throw_covered '10.0.0.1/016' '10.0.0.0/8' && exit 1
 	exit 0
 ) || cover_rc=$?
 test "$cover_rc" -eq 0

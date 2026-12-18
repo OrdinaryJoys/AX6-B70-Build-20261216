@@ -32,12 +32,18 @@ ax6_proxy_throw_covered()
    case "$t" in */*) tlen=${t#*/}; t=${t%/*};; *) tlen=32;; esac
    case "$flen" in ''|*[!0-9]*) return 1;; esac
    case "$tlen" in ''|*[!0-9]*) return 1;; esac
+   while [ "${#flen}" -gt 1 ] && [ "${flen#0}" != "$flen" ]; do flen=${flen#0}; done
+   while [ "${#tlen}" -gt 1 ] && [ "${tlen#0}" != "$tlen" ]; do tlen=${tlen#0}; done
    [ "$flen" -le "$tlen" ] && [ "$flen" -ge 0 ] && [ "$flen" -le 32 ] || return 1
    i=0
    while [ "$i" -lt 4 ]; do
       i=$((i + 1))
       foct=$(printf '%s\n' "$f" | cut -d. -f"$i")
       toct=$(printf '%s\n' "$t" | cut -d. -f"$i")
+      case "$foct" in ''|*[!0-9]*) return 1;; esac
+      case "$toct" in ''|*[!0-9]*) return 1;; esac
+      while [ "${#foct}" -gt 1 ] && [ "${foct#0}" != "$foct" ]; do foct=${foct#0}; done
+      while [ "${#toct}" -gt 1 ] && [ "${toct#0}" != "$toct" ]; do toct=${toct#0}; done
       rem=$((flen - (i - 1) * 8))
       [ "$rem" -gt 0 ] || break
       if [ "$rem" -ge 8 ]; then

@@ -23,10 +23,12 @@ function parse_ipv4_cidr(value) {
 	if (!m) return null;
 	let octets = [];
 	for (let i = 1; i <= 4; i++) {
+		if (length(m[i]) > 1 && match(m[i], /^0/)) return null;
 		let n = int(m[i]);
 		if (n > 255) return null;
 		push(octets, n);
 	}
+	if (m[6] != null && length(m[6]) > 1 && match(m[6], /^0/)) return null;
 	let plen = m[5] != null ? int(m[6]) : 32;
 	if (plen < 0 || plen > 32) return null;
 	return { octets: octets, plen: plen };

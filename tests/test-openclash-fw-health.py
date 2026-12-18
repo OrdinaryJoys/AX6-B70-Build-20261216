@@ -334,7 +334,7 @@ class Validator(unittest.TestCase):
 
     def test_invalid_ipv4_cidr_rejected(self):
         args, data = fixture()
-        for value in ('999.999.999.999/16', '198.18.0.1/33', '198.18.0.1/abc', '198.18.0.1.2/16'):
+        for value in ('999.999.999.999/16', '198.18.0.1/33', '198.18.0.1/abc', '198.18.0.1.2/16', '010.0.0.1/8', '10.0.0.1/08', '10.0.0.1/016'):
             changed = args[:]
             changed[6] = value
             self.check(changed, data, 2)
