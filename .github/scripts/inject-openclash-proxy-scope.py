@@ -89,6 +89,16 @@ ax6_proxy_scope_jump()
 # AX6 proxy ingress scope v1 end
 
 '''
+_OLD_WRAP = 'ax6_proxy_apply_firewall()\n{\n   local status=0\n   set_firewall || status=$?\n   if [ "$status" -ne 0 ]; then\n      LOG_ERROR "AX6 firewall installation failed ($status); no success recorded"\n   fi\n   return "$status"\n}\n'
+_NEW_WRAP = 'ax6_proxy_apply_firewall()\n{\n   local status=0\n   set_firewall || status=$?\n   if [ "$status" -ne 0 ]; then\n      LOG_ERROR "AX6 firewall installation failed ($status); no success recorded"\n   else\n      ax6_mark_effective_state_applied\n   fi\n   return "$status"\n}\n'
+HELPERS_NEW = HELPERS.replace(_OLD_WRAP, _NEW_WRAP)
+
+
+def strip_helpers(text):
+    if HELPERS_NEW in text:
+        return text.replace(HELPERS_NEW, '')
+    return text.replace(HELPERS, '')
+
 ENTRIES = Counter({
     ('dstnat', 'meta nfproto {ipv4} ip protocol tcp counter jump openclash'): 1,
     ('dstnat', 'ip6 nexthdr {tcp} counter jump openclash_v6'): 1,
@@ -103,7 +113,7 @@ TARGET = re.compile(r'\b(?:jump|goto) (openclash(?:_v6|_mangle|_mangle_v6)?)(?:\
 
 def firewall_callers(text, scoped):
     expected = FIREWALL_GUARD if scoped else FIREWALL_CALL
-    calls = [line for line in text.replace(HELPERS, '').splitlines(keepends=True)
+    calls = [line for line in strip_helpers(text).splitlines(keepends=True)
              if re.match(r'^\s*(?:set_firewall|ax6_proxy_apply_firewall)(?:\s|$)', line)]
     if calls != [expected] * 4:
         raise ValueError('Firewall caller contract changed or lost failure propagation')
@@ -112,7 +122,7 @@ def firewall_callers(text, scoped):
 def entries(text, scoped=False):
     found = Counter()
     # Do not mistake the reconciliation awk pattern for a generated rule.
-    without_helper = text.replace(HELPERS, '')
+    without_helper = strip_helpers(text)
     for line in without_helper.splitlines():
         if line.lstrip().startswith('#'):
             continue
@@ -129,7 +139,7 @@ def entries(text, scoped=False):
 
 
 def check(text):
-    if text.count(HELPERS) != 1 or text.count(START + CALL) != 1:
+    if (text.count(HELPERS) != 1 and text.count(HELPERS_NEW) != 1) or text.count(START + CALL) != 1:
         raise ValueError('Proxy scope helper or ordering changed')
     firewall_callers(text, scoped=True)
     entries(text, scoped=True)
