@@ -43,7 +43,7 @@ class Tests(unittest.TestCase):
         self.provenance.write_bytes(b'{"fixture": "provenance"}\n')
         self.output = self.root / 'evidence'
         self.packages = {}
-        self.install(('vim-fuller', 'vim-runtime'))
+        self.install(('vim',))
         self.status = T.status(self.packages)
 
     def tearDown(self):
@@ -53,8 +53,6 @@ class Tests(unittest.TestCase):
         records = []
         for name in names:
             control = T.controls()[name]
-            if name == 'vim-fuller':
-                control['Depends'] = control['Depends'].replace('(= ', '(=')
             blob = T.ipk(name, control=control)
             filename = name + '_fixture.ipk'
             (self.feed / filename).write_bytes(blob)
@@ -94,21 +92,21 @@ class Tests(unittest.TestCase):
         return manifest
 
     def test_originals_retained_before_later_gate_failure(self):
-        # Legal opkg serialization differs from untouched IPK/index metadata.
-        self.status = self.status.replace('(=9.2.', '(= 9.2.')
+        # Legal opkg whitespace differs from untouched IPK/index metadata.
+        self.status = self.status.replace('libc, libncurses', 'libc ,  libncurses', 1)
         rc, manifest = self.invoke()
         self.assertEqual(rc, 0)
         self.assertEqual(manifest['status'], 'COLLECTED_DIAGNOSTICS_NOT_ACCEPTANCE')
         self.assertFalse(manifest['is_acceptance'])
-        original = self.feed / 'vim-fuller_fixture.ipk'
-        retained = self.output / 'offline-packages/aarch64_cortex-a53/packages/vim-fuller_fixture.ipk'
+        original = self.feed / 'vim_fixture.ipk'
+        retained = self.output / 'offline-packages/aarch64_cortex-a53/packages/vim_fixture.ipk'
         self.assertEqual(retained.read_bytes(), original.read_bytes())
         self.assertEqual((self.output / 'offline-packages/aarch64_cortex-a53/packages/Packages').read_bytes(),
                          (self.feed / 'Packages').read_bytes())
         self.assertEqual((self.output / 'rootfs-metadata/opkg-status').read_text(), self.status)
         # The original new checker may be concurrently corrected. Deliberately
         # change dependency semantics for a guaranteed later strict rejection.
-        poisoned = self.status.replace('libc, vim-runtime', 'vim-runtime', 1)
+        poisoned = self.status.replace('libncurses', 'libncurses (= 1)', 1)
         with self.assertRaises(V.Invalid):
             V.verify_payload(self.packages, poisoned, T.listing(self.packages), T.rootcat(self.packages))
         self.assertEqual(retained.read_bytes(), original.read_bytes())
@@ -118,26 +116,27 @@ class Tests(unittest.TestCase):
             self.assertEqual(row['sha256'], hashlib.sha256(data).hexdigest())
 
     def test_complete_is_not_metadata_acceptance(self):
-        self.status = self.status.replace('libc, vim-runtime', 'vim-runtime', 1)
+        self.status = self.status.replace('libncurses', 'libncurses (= 1)', 1)
         rc, report = self.invoke()
         self.assertEqual(rc, 0)
         self.assertFalse(report['is_acceptance'])
         self.assertEqual(report['gate_status'], 'NOT_RUN_BY_COLLECTOR')
 
-    def test_missing_ipk_keeps_other_original_and_manifest(self):
-        (self.feed / 'vim-fuller_fixture.ipk').unlink()
+    def test_missing_ipk_keeps_status_and_manifest(self):
+        (self.feed / 'vim_fixture.ipk').unlink()
         report = self.fail()
-        self.assertTrue(any(r['file'].endswith('vim-runtime_fixture.ipk') for r in report['files']))
+        self.assertTrue(any(r['file'] == 'rootfs-metadata/vim.control' for r in report['files']))
         self.assertTrue((self.output / 'rootfs-metadata/opkg-status').is_file())
+        self.assertFalse(any(r['category'] == 'original-ipk' for r in report['files']))
 
     def test_missing_index_keeps_ipks(self):
         (self.feed / 'Packages').unlink()
         report = self.fail()
-        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 2)
+        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 1)
         self.assertTrue((self.output / 'offline-packages/aarch64_cortex-a53/packages/Packages.gz').is_file())
 
     def test_malformed_index_preserved_not_complete(self):
-        invalid = b'Package: vim-fuller\nPackage: duplicate\n'
+        invalid = b'Package: vim\nPackage: duplicate\n'
         (self.feed / 'Packages').write_bytes(invalid)
         (self.feed / 'Packages.gz').write_bytes(gzip.compress(invalid))
         self.fail()
@@ -156,7 +155,7 @@ class Tests(unittest.TestCase):
         self.assertEqual((self.output / 'offline-packages/aarch64_cortex-a53/packages/Packages.gz').read_bytes(), wrong)
 
     def test_index_semantic_mismatch_collected_for_later_rejection(self):
-        text = (self.feed / 'Packages').read_text().replace('libc, vim-runtime', 'libc', 1)
+        text = (self.feed / 'Packages').read_text().replace('libc, libncurses', 'libc', 1)
         (self.feed / 'Packages').write_text(text)
         (self.feed / 'Packages.gz').write_bytes(gzip.compress(text.encode()))
         rc, report = self.invoke()
@@ -198,7 +197,7 @@ class Tests(unittest.TestCase):
         self.fail()
 
     def test_ipk_symlink_rejected(self):
-        original = self.feed / 'vim-fuller_fixture.ipk'
+        original = self.feed / 'vim_fixture.ipk'
         moved = self.root / 'real.ipk'
         original.rename(moved)
         original.symlink_to(moved)
@@ -210,40 +209,40 @@ class Tests(unittest.TestCase):
         self.fail()
 
     def test_duplicate_candidates_rejected(self):
-        original = (self.feed / 'vim-fuller_fixture.ipk').read_bytes()
-        (self.feed / 'vim-fuller_duplicate.ipk').write_bytes(original)
+        original = (self.feed / 'vim_fixture.ipk').read_bytes()
+        (self.feed / 'vim_duplicate.ipk').write_bytes(original)
         report = self.fail()
-        self.assertEqual(len(report['candidate_inventory']['vim-fuller']), 2)
+        self.assertEqual(len(report['candidate_inventory']['vim']), 2)
         self.assertTrue(report['candidate_inventory_complete'])
-        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 3)
-        self.assertEqual((self.output / 'offline-packages/aarch64_cortex-a53/packages/vim-fuller_duplicate.ipk').read_bytes(), original)
+        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 2)
+        self.assertEqual((self.output / 'offline-packages/aarch64_cortex-a53/packages/vim_duplicate.ipk').read_bytes(), original)
         self.assertEqual(sum(r['file'].endswith('/Packages') for r in report['files']), 1)
 
     def test_duplicate_candidates_across_feeds_preserve_both_full_indexes(self):
         other = self.root / 'packages' / 'aarch64_cortex-a53' / 'other-feed'
         other.mkdir()
-        for filename in ('vim-fuller_fixture.ipk', 'Packages', 'Packages.gz'):
+        for filename in ('vim_fixture.ipk', 'Packages', 'Packages.gz'):
             (other / filename).write_bytes((self.feed / filename).read_bytes())
         report = self.fail()
-        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 3)
-        for filename in ('vim-fuller_fixture.ipk', 'Packages', 'Packages.gz'):
+        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 2)
+        for filename in ('vim_fixture.ipk', 'Packages', 'Packages.gz'):
             retained = self.output / 'offline-packages/aarch64_cortex-a53/other-feed' / filename
             self.assertEqual(retained.read_bytes(), (other / filename).read_bytes())
 
     def test_overlarge_candidate_inventory(self):
         for index in range(9):
-            (self.feed / ('vim-fuller_extra' + str(index) + '.ipk')).write_bytes(b'candidate')
+            (self.feed / ('vim_extra' + str(index) + '.ipk')).write_bytes(b'candidate')
         report = self.fail()
         self.assertFalse(report['candidate_inventory_complete'])
-        self.assertEqual(len(report['candidate_inventory']['vim-fuller']), 8)
-        self.assertEqual(sum('vim-fuller_' in r['file'] for r in report['files']), 8)
+        self.assertEqual(len(report['candidate_inventory']['vim']), 8)
+        self.assertEqual(sum('vim_' in r['file'] for r in report['files']), 8)
 
     def test_ipk_byte_bound_without_reading_sparse_payload(self):
-        path = self.feed / 'vim-fuller_fixture.ipk'
+        path = self.feed / 'vim_fixture.ipk'
         with path.open('wb') as stream:
             stream.truncate(C.IPK_LIMIT + 1)
         report = self.fail()
-        self.assertFalse(any(r['file'].endswith('vim-fuller_fixture.ipk') for r in report['files']))
+        self.assertFalse(any(r['file'].endswith('vim_fixture.ipk') for r in report['files']))
 
     def test_index_byte_bound(self):
         with mock.patch.object(C, 'INDEX_LIMIT', 32):
@@ -254,12 +253,12 @@ class Tests(unittest.TestCase):
             report = self.fail()
         self.assertLessEqual(report['copied_bytes'], 64)
 
-    def test_optional_xxd_installed_collects_exact_third_package(self):
-        self.install(('vim-fuller', 'vim-runtime', 'xxd'))
+    def test_optional_xxd_installed_collects_exact_second_package(self):
+        self.install(('vim', 'xxd'))
         self.status = T.status(self.packages)
         rc, report = self.invoke()
         self.assertEqual(rc, 0)
-        self.assertEqual(report['selected_packages'], ['vim-fuller', 'vim-runtime', 'xxd'])
+        self.assertEqual(report['selected_packages'], ['vim', 'xxd'])
         self.assertEqual(report['optional_xxd_applicability'], 'INSTALLED_REQUIRED_FOR_COLLECTION')
         self.assertTrue((self.output / 'rootfs-metadata/xxd.control').is_file())
 
@@ -274,13 +273,13 @@ class Tests(unittest.TestCase):
         self.status += '\nPackage: xxd\nStatus: install ok half-installed\n'
         report = self.fail()
         self.assertEqual(report['optional_xxd_applicability'], 'UNKNOWN_IMAGE_METADATA_FAILURE')
-        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 2)
+        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 1)
 
     def test_duplicate_image_status_fails_but_keeps_raw_status(self):
-        self.status += '\nPackage: vim-runtime\nStatus: install ok installed\n'
+        self.status += '\nPackage: vim\nStatus: install ok installed\n'
         self.fail()
         self.assertEqual((self.output / 'rootfs-metadata/opkg-status').read_text(), self.status)
-        for name in ('vim-fuller', 'vim-runtime'):
+        for name in ('vim',):
             self.assertEqual((self.output / ('rootfs-metadata/' + name + '.control')).read_text(),
                              T.control_text(self.packages[name]['control']))
 
@@ -292,20 +291,20 @@ class Tests(unittest.TestCase):
             return original(fd, path, executable, limit)
         with mock.patch.object(self, 'metadata', side_effect=missing_status):
             report = self.fail()
-        self.assertEqual(sum(r['category'] == 'image-metadata' for r in report['files']), 2)
+        self.assertEqual(sum(r['category'] == 'image-metadata' for r in report['files']), 1)
         self.assertEqual(report['optional_xxd_applicability'], 'UNKNOWN_IMAGE_METADATA_FAILURE')
 
     def test_malformed_control_keeps_raw_control_and_other_evidence(self):
         original = self.metadata
-        invalid = b'Package: vim-fuller\nPackage: duplicate\n'
+        invalid = b'Package: vim\nPackage: duplicate\n'
         def malformed_control(fd, path, executable, limit):
-            if path.endswith('vim-fuller.control'):
+            if path.endswith('vim.control'):
                 return invalid
             return original(fd, path, executable, limit)
         with mock.patch.object(self, 'metadata', side_effect=malformed_control):
             report = self.fail()
-        self.assertEqual((self.output / 'rootfs-metadata/vim-fuller.control').read_bytes(), invalid)
-        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 2)
+        self.assertEqual((self.output / 'rootfs-metadata/vim.control').read_bytes(), invalid)
+        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 1)
 
     def test_prepared_invalid_json_retained(self):
         self.prepared.write_bytes(b'original invalid json')
@@ -342,7 +341,7 @@ class Tests(unittest.TestCase):
         started = time.monotonic()
         report = self.fail()
         self.assertLess(time.monotonic() - started, 2)
-        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 2)
+        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 1)
 
     def test_rootfs_fifo_rejected_without_blocking_keeps_ipks(self):
         self.image.unlink()
@@ -350,7 +349,7 @@ class Tests(unittest.TestCase):
         started = time.monotonic()
         report = self.fail()
         self.assertLess(time.monotonic() - started, 2)
-        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 2)
+        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 1)
 
     def test_collection_output_modes_private(self):
         rc, report = self.invoke()
@@ -372,6 +371,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(sum(r['file'].endswith('/Packages.gz') for r in report['files']), 1)
 
     def test_cached_index_change_fails_and_keeps_initial_original(self):
+        # A second selected package re-reads the cached index and exposes the change.
+        self.install(('vim', 'xxd'))
+        self.status = T.status(self.packages)
         original = C.Collector.write
         raw = (self.feed / 'Packages').read_bytes()
         def mutate_after_capture(collector, destination, data, source, category):
@@ -390,21 +392,21 @@ class Tests(unittest.TestCase):
         self.assertIsNone(report['rootfs'])
 
     def test_empty_ipk_retained_but_collection_failed(self):
-        (self.feed / 'vim-fuller_fixture.ipk').write_bytes(b'')
+        (self.feed / 'vim_fixture.ipk').write_bytes(b'')
         report = self.fail()
-        rows = [r for r in report['files'] if r['file'].endswith('vim-fuller_fixture.ipk')]
+        rows = [r for r in report['files'] if r['file'].endswith('vim_fixture.ipk')]
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['bytes'], 0)
 
     def test_missing_installed_control_keeps_status_and_ipks(self):
         original = self.metadata
         def absent_control(fd, path, executable, limit):
-            if path.endswith('vim-fuller.control'):
+            if path.endswith('vim.control'):
                 raise ValueError('missing actual installed control')
             return original(fd, path, executable, limit)
         with mock.patch.object(self, 'metadata', side_effect=absent_control):
             report = self.fail()
-        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 2)
+        self.assertEqual(sum(r['category'] == 'original-ipk' for r in report['files']), 1)
 
     def test_directory_depth_bound(self):
         (self.root / 'packages' / 'deep' / 'a' / 'b' / 'c' / 'd').mkdir(parents=True)
@@ -420,20 +422,22 @@ class Tests(unittest.TestCase):
         def ordered_scan(fd):
             with original(fd) as iterator:
                 yield iter(sorted(iterator, key=lambda entry: entry.name))
+        # Sorted after vim_fixture.ipk so the 5-entry bound trips after discovery.
+        (self.feed / 'zzz').write_bytes(b'after-vim')
         with mock.patch.object(C.os, 'scandir', side_effect=ordered_scan), mock.patch.object(C, 'SCAN_ENTRIES', 5):
             report = self.fail()
         self.assertFalse(report['candidate_inventory_complete'])
-        self.assertEqual(report['candidate_inventory']['vim-fuller'],
-                         ['aarch64_cortex-a53/packages/vim-fuller_fixture.ipk'])
-        self.assertEqual((self.output / 'offline-packages/aarch64_cortex-a53/packages/vim-fuller_fixture.ipk').read_bytes(),
-                         (self.feed / 'vim-fuller_fixture.ipk').read_bytes())
+        self.assertEqual(report['candidate_inventory']['vim'],
+                         ['aarch64_cortex-a53/packages/vim_fixture.ipk'])
+        self.assertEqual((self.output / 'offline-packages/aarch64_cortex-a53/packages/vim_fixture.ipk').read_bytes(),
+                         (self.feed / 'vim_fixture.ipk').read_bytes())
 
     def test_scan_directory_bound(self):
         with mock.patch.object(C, 'SCAN_DIRS', 1):
             self.fail()
 
     def test_source_changed_during_acquisition_not_trusted(self):
-        target = self.feed / 'vim-fuller_fixture.ipk'
+        target = self.feed / 'vim_fixture.ipk'
         target_inode = target.stat().st_ino
         original = C.os.read
         changed = False
@@ -448,7 +452,7 @@ class Tests(unittest.TestCase):
             report = self.fail()
         self.assertTrue(changed)
         self.assertTrue(any('source changed' in e['error'] for e in report['errors']))
-        self.assertFalse(any(r['file'].endswith('vim-fuller_fixture.ipk') for r in report['files']))
+        self.assertFalse(any(r['file'].endswith('vim_fixture.ipk') for r in report['files']))
 
     def test_rootfs_changed_during_metadata_read_fails_keeps_original_metadata(self):
         original = self.metadata
@@ -465,7 +469,7 @@ class Tests(unittest.TestCase):
         self.assertEqual((self.output / 'rootfs-metadata/opkg-status').read_text(), self.status)
 
     def test_source_replaced_during_acquisition_not_trusted(self):
-        target = self.feed / 'vim-fuller_fixture.ipk'
+        target = self.feed / 'vim_fixture.ipk'
         target_inode = target.stat().st_ino
         replacement = self.root / 'replacement.ipk'
         replacement.write_bytes(b'atomic replacement source')
@@ -482,7 +486,7 @@ class Tests(unittest.TestCase):
             report = self.fail()
         self.assertTrue(changed)
         self.assertTrue(any('source changed' in e['error'] for e in report['errors']))
-        self.assertFalse(any(r['file'].endswith('vim-fuller_fixture.ipk') for r in report['files']))
+        self.assertFalse(any(r['file'].endswith('vim_fixture.ipk') for r in report['files']))
 
 
 class PipeTests(unittest.TestCase):

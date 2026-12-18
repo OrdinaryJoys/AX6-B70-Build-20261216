@@ -7,6 +7,10 @@ while a long reload wait still holds procd_lock/fd9.
 Design:
 - A dedicated apply mutex (fd 8, default 12s try budget) serializes all firewall
   mutation sections.
+- RT-08: the apply mutex is the shared /var/lock/ax6-net-apply.lock flock also
+  taken (bounded) by ax6-zerotier-reconcile and ax6-openclash-zerotier-bypass.
+  set_firewall runs the bypass under this lock and passes
+  AX6_NET_APPLY_LOCK_HELD=1, so it never waits on its own held lock.
 - Long waits must not hold procd_lock (fd 1000) or the reload lock (fd 9):
   - start_service releases any inherited apply lock at entry; its background
     child clears ax6_apply_lock_held and fds 8/1000:
@@ -45,12 +49,14 @@ HELPER = '''# AX6 apply serialization v1 begin
 # Serialize firewall mutation sections without holding this lock during
 # long core/TUN waits. Callers release procd_lock (fd 1000) and reload lock
 # (fd 9) before waiting; fw4 include can then finish within its 30s timeout.
+# RT-08: /var/lock/ax6-net-apply.lock is shared with ax6-zerotier-reconcile
+# and ax6-openclash-zerotier-bypass (bounded flock, unified net apply lock).
 ax6_apply_lock_acquire()
 {
    [ "${ax6_apply_lock_held:-0}" = "1" ] && return 0
    if command -v flock >/dev/null 2>&1; then
-      local ax6_apply_lock_file=${AX6_APPLY_LOCK_FILE:-/var/lock/ax6-openclash-apply.lock}
-      local ax6_apply_lock_tries=${AX6_APPLY_LOCK_TRIES:-12}
+      local ax6_apply_lock_file=${AX6_APPLY_LOCK_FILE:-${AX6_NET_APPLY_LOCK_FILE:-/var/lock/ax6-net-apply.lock}}
+      local ax6_apply_lock_tries=${AX6_APPLY_LOCK_TRIES:-${AX6_NET_APPLY_LOCK_TRIES:-12}}
       exec 8>>"$ax6_apply_lock_file" || return 1
       local ax6_apply_lock_try=0
       while ! flock -n 8; do

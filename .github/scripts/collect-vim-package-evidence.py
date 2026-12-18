@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Acquire original Vim-family build evidence before any acceptance gate.
+"""Acquire original Vim-tiny build evidence before any acceptance gate.
 
-Never reconstruct an IPK/index, extract an image, or execute target programs.
-Collection is not acceptance. Failed collections retain bounded partial evidence.
+Genmini C2 ships only the `vim` (tiny) package; vim-fuller/vim-runtime are
+intentionally absent. Never reconstruct an IPK/index, extract an image, or
+execute target programs. Collection is not acceptance. Failed collections
+retain bounded partial evidence.
 """
 import argparse
 import gzip
@@ -27,7 +29,7 @@ IPK_LIMIT, INDEX_LIMIT, TOTAL_LIMIT = 128 * MIB, 64 * MIB, 512 * MIB
 ROOT_LIMIT, STATUS_LIMIT, SMALL_LIMIT = 128 * MIB, 16 * MIB, MIB
 SCAN_ENTRIES, SCAN_DIRS, SCAN_DEPTH = 65536, 256, 4
 ROOTCAT_SECONDS, ROOTCAT_KILL_SECONDS = 60, 5
-PACKAGES = ('vim-fuller', 'vim-runtime')
+PACKAGES = ('vim',)
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 

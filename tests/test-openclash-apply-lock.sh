@@ -84,6 +84,8 @@ sh -n "$TMP/target"
 
 # Structurally required transformations.
 grep -Fq 'ax6_apply_lock_acquire()' "$TMP/target"
+grep -Fq 'AX6_NET_APPLY_LOCK_FILE' "$TMP/target"
+grep -Fq '/var/lock/ax6-net-apply.lock' "$TMP/target"
 test "$(grep -Fc 'ax6_apply_lock_acquire || return' "$TMP/target")" -ge 5
 grep -Fq 'if ! ax6_apply_lock_acquire; then' "$TMP/target"
 grep -Fq '( ax6_apply_lock_held=0; exec 8>&- 1000>&-; check_core_status "start" ) &' "$TMP/target"

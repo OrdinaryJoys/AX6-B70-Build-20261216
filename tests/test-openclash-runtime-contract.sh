@@ -30,6 +30,11 @@ fw4_has_dns_hijack_rule() {
     :
 }
 /usr/bin/ax6-openclash-zerotier-bypass --apply
+AX6_NET_APPLY_LOCK_HELD="${ax6_apply_lock_held:-0}" /usr/bin/ax6-openclash-zerotier-bypass || true
+# AX6 shared lock path /var/lock/ax6-net-apply.lock
+nft add rule inet fw4 openclash_output_v6 ip6 nexthdr {tcp} ip6 daddr { "$fakeip_range6" } counter redirect to "$proxy_port"
+   wan_ip6s=$(ifconfig 2>/dev/null | awk '/^[^[:space:]]/ { iface=$1 } /inet6 addr/ && iface !~ /^utun/ { print $3 }' 2>/dev/null)
+      ( exec 8>&- 9>&- 1000>&-; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &
 ax6_reload_reassert_tun_policy()
 {
    :
@@ -117,5 +122,58 @@ if "$GATE" "$TMP/no-state-gen" > "$TMP/no-state-gen.log" 2>&1; then
     exit 1
 fi
 grep -Fq 'AX6 effective state generation' "$TMP/no-state-gen.log"
+
+# RT-09: missing or wrong-chain IPv6 fake-ip redirect is rejected.
+sed '/openclash_output_v6 ip6 nexthdr/d' "$TMP/openclash-good" > "$TMP/no-rt09-v6"
+if "$GATE" "$TMP/no-rt09-v6" > "$TMP/no-rt09-v6.log" 2>&1; then
+    echo 'runtime contract gate accepted missing RT-09 IPv6 fake-ip rule' >&2
+    exit 1
+fi
+grep -Fq 'AX6 RT-09 IPv6 fake-ip redirect chain' "$TMP/no-rt09-v6.log"
+
+{ cat "$TMP/openclash-good"; printf '%s\n' 'nft add rule inet fw4 openclash_output ip6 nexthdr {tcp} ip6 daddr { "$fakeip_range6" } counter redirect to "$proxy_port"'; } > "$TMP/old-rt09-v6"
+if "$GATE" "$TMP/old-rt09-v6" > "$TMP/old-rt09-v6.log" 2>&1; then
+    echo 'runtime contract gate accepted IPv6 fake-ip rule on IPv4 openclash_output' >&2
+    exit 1
+fi
+grep -Fq 'still has the IPv6 fake-ip redirect on openclash_output' "$TMP/old-rt09-v6.log"
+
+# RT-09: the old all-ifconfig source for @localnetwork6 is rejected even when
+# the utun filter marker text remains elsewhere.
+{
+    grep -v '^   wan_ip6s=' "$TMP/openclash-good"
+    cat <<'EOF'
+# stale marker text: iface !~ /^utun/
+   wan_ip6s=$(ifconfig | grep 'inet6 addr' | awk '{print $3}' 2>/dev/null)
+EOF
+} > "$TMP/old-wan-rt09"
+if "$GATE" "$TMP/old-wan-rt09" > "$TMP/old-wan-rt09.log" 2>&1; then
+    echo 'runtime contract gate accepted old all-ifconfig @localnetwork6 source' >&2
+    exit 1
+fi
+grep -Fq 'still builds localnetwork6 from every ifconfig inet6 addr' "$TMP/old-wan-rt09.log"
+
+# RT-13: missing fd-closing form and duplicate subscription dispatch are rejected.
+sed '/( exec 8>&- 9>&- 1000>&-;/d' "$TMP/openclash-good" > "$TMP/no-rt13-fd"
+if "$GATE" "$TMP/no-rt13-fd" > "$TMP/no-rt13-fd.log" 2>&1; then
+    echo 'runtime contract gate accepted subscription dispatch without fd close' >&2
+    exit 1
+fi
+grep -Fq 'AX6 RT-13 config_choose background fd close' "$TMP/no-rt13-fd.log"
+
+{ cat "$TMP/openclash-good"; printf '%s\n' '      ( exec 8>&- 9>&- 1000>&-; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &'; } > "$TMP/dup-rt13"
+if "$GATE" "$TMP/dup-rt13" > "$TMP/dup-rt13.log" 2>&1; then
+    echo 'runtime contract gate accepted duplicate subscription dispatch' >&2
+    exit 1
+fi
+grep -Fq '2 subscription dispatches' "$TMP/dup-rt13.log"
+
+# RT-08: the set_firewall -> bypass lock-holder marker is required.
+sed '/^AX6_NET_APPLY_LOCK_HELD=/d' "$TMP/openclash-good" > "$TMP/no-rt08-marker"
+if "$GATE" "$TMP/no-rt08-marker" > "$TMP/no-rt08-marker.log" 2>&1; then
+    echo 'runtime contract gate accepted bypass without RT-08 lock-holder marker' >&2
+    exit 1
+fi
+grep -Fq 'AX6 RT-08 lock-holder marker to ZeroTier bypass' "$TMP/no-rt08-marker.log"
 
 echo 'test-openclash-runtime-contract: PASS'

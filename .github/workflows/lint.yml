@@ -166,6 +166,8 @@ jobs:
           sh tests/test-openclash-apply-lock.sh
           sh tests/test-openclash-state-generation.sh
           sh tests/test-openclash-owned-1887-cleanup.sh
+          sh tests/test-openclash-rt09-rt13-fixes.sh
+          sh tests/test-ax6-net-apply-lock.sh
           sh tests/test-openclash-rom-core-guard.sh
           sh tests/test-openclash-keep-policy.sh
           sh tests/test-device-manifest.sh
@@ -317,9 +319,13 @@ jobs:
           python3 .github/scripts/inject-openclash-apply-serialization.py check "$testdir/openclash"
           python3 .github/scripts/inject-openclash-state-generation.py apply "$testdir/openclash"
           python3 .github/scripts/inject-openclash-state-generation.py check "$testdir/openclash"
+          python3 .github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py apply "$testdir/openclash"
+          python3 .github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py check "$testdir/openclash"
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$testdir/openclash"
           python3 .github/scripts/inject-openclash-startup-reload-guards.py check "$testdir/openclash"
           python3 .github/scripts/inject-openclash-apply-serialization.py check "$testdir/openclash"
+          AX6-IPQ/scripts/check-openclash-runtime-contract.sh "$testdir/openclash"
+          sh tests/test-openclash-rt09-rt13-fixes.sh "$testdir/openclash"
           AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-proxy-scope.py "$testdir/openclash"
           python3 tests/test-openclash-dns-scope.py "$testdir/openclash"
           AX6_TEST_INIT="$testdir/openclash" AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-fw-health.py
@@ -816,17 +822,12 @@ jobs:
               'METACUBEXD_REF' \
               'METACUBEXD_COMMIT' \
               'METACUBEXD_ARCHIVE_SHA256' \
-              'ZASHBOARD_REPO' \
-              'ZASHBOARD_REF' \
-              'ZASHBOARD_COMMIT' \
-              'ZASHBOARD_ARCHIVE_SHA256' \
               'etc/openclash/core/clash_meta' \
               'lib/upgrade/keep.d/luci-app-openclash' \
               'Final rootfs OpenClash keep policy is not config/custom/overwrite' \
               'enforce-openclash-keep-policy.sh check' \
               'Final rootfs sysupgrade policy differs from the reviewed AX6 policy' \
               'usr/share/openclash/ui/metacubexd/index\.html' \
-              'usr/share/openclash/ui/zashboard/index\.html' \
               'verify-device-manifest.sh' \
               'find "$target_dir" -maxdepth 1' \
               'DEVICE_MANIFEST_FILE' \
@@ -836,6 +837,15 @@ jobs:
                 exit 1
               }
             done
+            # Genmini C2: zashboard was removed; the workflow must not require it again.
+            if grep -Fq 'ZASHBOARD' "$workflow"; then
+              echo "::error file=$workflow::zashboard is removed (Genmini C2) and must not be required again"
+              exit 1
+            fi
+            grep -Fq 'Final rootfs still ships the removed zashboard dashboard' "$workflow" || {
+              echo "::error file=$workflow::missing rootfs gate that rejects the removed zashboard"
+              exit 1
+            }
           done
 
       - name: Obsolete NSS config symbol check
@@ -971,6 +981,59 @@ jobs:
                 exit 1
               fi
             done
+          done
+
+      - name: Genmini C2 slim config and FullCone guard
+        run: |
+          set -eo pipefail
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+
+          def parse(path):
+              values = {}
+              for raw in Path(path).read_text().splitlines():
+                  line = raw.strip()
+                  match = re.match(r'^(CONFIG_[A-Za-z0-9_-]+)=(.*)$', line)
+                  if match:
+                      values[match.group(1)] = match.group(2)
+                      continue
+                  match = re.match(r'^# (CONFIG_[A-Za-z0-9_-]+) is not set$', line)
+                  if match:
+                      values[match.group(1)] = 'n'
+              return values
+
+
+          errors = []
+          for path in ('AX6-IPQ/.config-stock', 'AX6-IPQ/.config-expand'):
+              cfg = parse(path)
+              # Genmini C2: vim-fuller/vim-runtime (~14.3 MiB) -> vim tiny.
+              if cfg.get('CONFIG_PACKAGE_vim') != 'y':
+                  errors.append(f'{path}: CONFIG_PACKAGE_vim=y (vim tiny) is required')
+              for symbol in ('CONFIG_PACKAGE_vim-fuller', 'CONFIG_PACKAGE_vim-runtime'):
+                  if cfg.get(symbol, 'n') != 'n':
+                      errors.append(f'{path}: {symbol} must remain disabled')
+              # Genmini C2: FullCone stays off (NSS ECM owns NAT/offload).
+              for symbol in ('CONFIG_PACKAGE_kmod-nft-fullcone',
+                             'CONFIG_PACKAGE_kmod-iptables-mod-fullconenat'):
+                  if cfg.get(symbol, 'n') != 'n':
+                      errors.append(f'{path}: {symbol} must remain disabled')
+          for error in errors:
+              print('::error::' + error)
+          if errors:
+              raise SystemExit(1)
+          PY
+          grep -Fq "s/+kmod-nft-fullcone //" AX6-IPQ/diy.sh
+          for workflow in .github/workflows/build-AX6-NSS.yml .github/workflows/build-AX6-IPQ.yml; do
+            grep -Fq 'FullCone must stay disabled after defconfig' "$workflow" || {
+              echo "::error file=$workflow::missing post-defconfig FullCone guard"
+              exit 1
+            }
+            grep -Fq 'Final rootfs still ships the disabled FullCone module' "$workflow" || {
+              echo "::error file=$workflow::missing rootfs gate that rejects the disabled FullCone module"
+              exit 1
+            }
           done
 
       - name: ZRAM config dependency check
@@ -1303,8 +1366,18 @@ jobs:
           grep -Fq 'exec "$RECONCILER" --once' "$zt_fw4"
           grep -Fq 'read_stable_settings' "$zt_reconcile"
           grep -Fq 'STABLE_DELAY=' "$zt_reconcile"
-          # shellcheck disable=SC2016 # Match literal helper variables.
-          grep -Fq 'lock "$LOCK_FILE"' "$zt_reconcile"
+          # RT-08: one bounded shared flock; the unbounded /bin/lock state file is gone.
+          grep -Fq 'AX6_NET_APPLY_LOCK_FILE' "$zt_reconcile"
+          grep -Fq 'AX6_NET_APPLY_LOCK_FILE' "$zt_bypass"
+          grep -Fq '/var/lock/ax6-net-apply.lock' "$zt_reconcile"
+          grep -Fq '/var/lock/ax6-net-apply.lock' "$zt_bypass"
+          grep -Fq 'flock -n 7' "$zt_reconcile"
+          grep -Fq 'flock -n 7' "$zt_bypass"
+          grep -Fq 'AX6_NET_APPLY_LOCK_HELD' "$zt_bypass"
+          if grep -Fq 'lock "$LOCK_FILE"' "$zt_reconcile" "$zt_bypass"; then
+            echo "::error::ZeroTier helpers must not use the unbounded /bin/lock utility"
+            exit 1
+          fi
           # shellcheck disable=SC2016 # Match literal helper variables.
           grep -Fq 'nft -c -f "$TRANSACTION"' "$zt_reconcile"
           grep -Fq 'AX6 ZeroTier UDP self bypass' "$zt_bypass"
@@ -1323,9 +1396,13 @@ jobs:
           grep -Fq 'inject-openclash-zerotier-hook.sh' AX6-IPQ/diy.sh
           grep -Fq 'inject-openclash-rom-core-guard.sh" apply' AX6-IPQ/diy.sh
           grep -Fq 'check-openclash-runtime-contract.sh' AX6-IPQ/diy.sh
+          grep -Fq 'inject-openclash-rt09-rt13-upstream-fixes.py' AX6-IPQ/diy.sh
           grep -Fq 'unconditional start_run_core chown' "$openclash_contract"
           grep -Fq 'disabled-mode residual redirect cleanup' "$openclash_contract"
           grep -Fq 'fw4 DNS hijack family check' "$openclash_contract"
+          grep -Fq 'AX6 RT-08' "$openclash_contract"
+          grep -Fq 'AX6 RT-09' "$openclash_contract"
+          grep -Fq 'AX6 RT-13' "$openclash_contract"
           grep -Fq 'S91ax6-zerotier-reconcile' AX6-IPQ/diy.sh
           for workflow in .github/workflows/build-AX6-NSS.yml .github/workflows/build-AX6-IPQ.yml; do
             grep -Fq "'usr/bin/zerotier-fw4'" "$workflow"
@@ -1335,6 +1412,7 @@ jobs:
             grep -Fq 'nft -c -f "$TRANSACTION"' "$workflow"
             grep -Fq 'inject-openclash-rom-core-guard.sh check' "$workflow"
             grep -Fq 'check-openclash-runtime-contract.sh' "$workflow"
+            grep -Fq 'inject-openclash-rt09-rt13-upstream-fixes.py check' "$workflow"
           done
           # shellcheck disable=SC2016 # Match vlan-add literal awk field reference.
           grep -Fq '/=zone$/{print $2}' "$vlan"

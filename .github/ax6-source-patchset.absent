@@ -6,6 +6,10 @@ package/libs/ncurses/patches/102-ncurses-5.9-gcc-5.patch
 package/libs/ncurses/patches/103-ncurses-ar-determinism.patch
 package/libs/ncurses/patches/200-fix_missing_include.patch
 package/libs/ncurses/patches/900-terminfo.patch
+package/network/services/dropbear/patches/001-sntrup-Fix-64-bit-literals.patch
+package/network/services/dropbear/patches/002-Increase-MAX_HOSTKEYS-to-6.patch
+package/network/services/dropbear/patches/003-Fix-too-low-pubkey-key-query-count.patch
+package/network/services/dropbear/patches/910-signkey-fix-use-of-rsa-sha2-256-pubkeys.patch
 package/qca-nss/qca-nss-dp/patches/004-register-netdev-before-phy-connect.patch
 package/qca-nss/qca-nss-drv/patches/012-fix-keep-core-stats-with-autoscale-disabled.patch
 target/linux/generic/pending-6.18/331-MIPS-smp-report-dying-CPU-to-RCU-in-stop_this_cpu.patch

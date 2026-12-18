@@ -112,6 +112,8 @@ jobs:
           python3 .github/scripts/inject-openclash-startup-reload-guards.py check "$openclash_init"
           python3 .github/scripts/inject-openclash-apply-serialization.py check "$openclash_init"
           python3 .github/scripts/inject-openclash-state-generation.py check "$openclash_init"
+          python3 .github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py check "$openclash_init"
+          AX6-IPQ/scripts/check-openclash-runtime-contract.sh "$openclash_init"
           sh tests/test-openclash-v6-tun-reload-fix.sh
           sh tests/test-openclash-tun-policy-helper.sh
           sh tests/test-openclash-throw-cidr.sh
@@ -119,6 +121,8 @@ jobs:
           sh tests/test-openclash-apply-lock.sh
           sh tests/test-openclash-state-generation.sh
           sh tests/test-openclash-owned-1887-cleanup.sh
+          sh tests/test-openclash-rt09-rt13-fixes.sh
+          sh tests/test-ax6-net-apply-lock.sh
 
       - name: Verify tracked OpenClash inputs
         run: |
@@ -136,7 +140,7 @@ jobs:
           for name in \
             OPENCLASH_RESOLVED_COMMIT OPENCLASH_ACTUAL_COMMIT \
             OPENCLASH_CORE_COMMIT \
-            METACUBEXD_COMMIT ZASHBOARD_COMMIT; do
+            METACUBEXD_COMMIT; do
             printf '%s\n' "${!name}" | grep -Eq '^[0-9a-f]{40}$' || {
               echo "::error::$name is not a full commit SHA"
               exit 1
@@ -147,8 +151,7 @@ jobs:
             exit 1
           }
           for name in \
-            OPENCLASH_CORE_SHA256 METACUBEXD_ARCHIVE_SHA256 \
-            ZASHBOARD_ARCHIVE_SHA256; do
+            OPENCLASH_CORE_SHA256 METACUBEXD_ARCHIVE_SHA256; do
             printf '%s\n' "${!name}" | grep -Eq '^[0-9a-f]{64}$' || {
               echo "::error::$name is not a SHA256"
               exit 1
@@ -159,8 +162,7 @@ jobs:
             OPENCLASH_ACTUAL_COMMIT \
             OPENCLASH_CORE_COMMIT OPENCLASH_CORE_URL OPENCLASH_CORE_SHA256 \
             METACUBEXD_REPO METACUBEXD_REF METACUBEXD_COMMIT \
-            METACUBEXD_ARCHIVE_SHA256 ZASHBOARD_REPO ZASHBOARD_REF \
-            ZASHBOARD_COMMIT ZASHBOARD_ARCHIVE_SHA256; do
+            METACUBEXD_ARCHIVE_SHA256; do
             [ -n "${!name}" ] || {
               echo "::error::$name is missing from OpenClash build metadata"
               exit 1
@@ -173,6 +175,18 @@ jobs:
         run: |
           set -eo pipefail
           make defconfig
+          # Genmini C2: FullCone must stay disabled. diy.sh strips firewall4's
+          # +kmod-nft-fullcone DEPENDS before defconfig; fail if either returns.
+          if grep -q '+kmod-nft-fullcone' package/network/config/firewall4/Makefile 2>/dev/null; then
+            echo "::error::firewall4 still selects kmod-nft-fullcone"
+            exit 1
+          fi
+          for pkg in kmod-nft-fullcone kmod-iptables-mod-fullconenat; do
+            if grep -qx "CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "::error::FullCone must stay disabled after defconfig: CONFIG_PACKAGE_${pkg}=y"
+              exit 1
+            fi
+          done
           # 防御:defconfig 可能重新启用 CONFIG_KERNEL_WERROR,
           # 导致 -Wmissing-prototypes 变成硬错误使外部模块编译失败。
           sed -i 's/^CONFIG_KERNEL_WERROR=y$/# CONFIG_KERNEL_WERROR is not set/' .config
@@ -263,6 +277,7 @@ jobs:
           python3 .github/scripts/inject-openclash-startup-reload-guards.py check image-verify/openclash-init
           python3 .github/scripts/inject-openclash-apply-serialization.py check image-verify/openclash-init
           python3 .github/scripts/inject-openclash-state-generation.py check image-verify/openclash-init
+          python3 .github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py check image-verify/openclash-init
           sh -n image-verify/openclash-init
           # Scope is local DNS redirect ingress, not every proxy/WAN chain.
           unsquashfs -cat "$rootfs" etc/sysupgrade.conf \
@@ -339,7 +354,6 @@ jobs:
             'lib/upgrade/keep\.d/luci-app-openclash' \
             'etc/sysupgrade\.conf' \
             'usr/share/openclash/ui/metacubexd/index\.html' \
-            'usr/share/openclash/ui/zashboard/index\.html' \
             'etc/modprobe\.d/nss-no-flow\.conf' \
             'etc/uci-defaults/95-ax6-zram-defaults' \
             'etc/uci-defaults/96-ax6-nss-monitor' \
@@ -366,6 +380,16 @@ jobs:
               exit 1
             }
           done
+          # Genmini C2: zashboard was removed; only metacubexd is shipped.
+          if grep -Fq 'squashfs-root/usr/share/openclash/ui/zashboard' image-verify/rootfs-files.txt; then
+            echo "::error::Final rootfs still ships the removed zashboard dashboard"
+            exit 1
+          fi
+          # Genmini C2: the disabled FullCone kernel module must not be shipped.
+          if grep -Fq 'nft_fullcone.ko' image-verify/rootfs-files.txt; then
+            echo "::error::Final rootfs still ships the disabled FullCone module"
+            exit 1
+          fi
           unsquashfs -cat "$rootfs" etc/init.d/set-irq-affinity \
             > image-verify/set-irq-affinity
           for required in \
@@ -482,6 +506,15 @@ jobs:
             exit 1
           }
           grep -Fq 'AX6 ZeroTier UDP self bypass' image-verify/ax6-openclash-zerotier-bypass
+          grep -Fq 'AX6_NET_APPLY_LOCK_FILE' image-verify/ax6-zerotier-reconcile
+          grep -Fq 'AX6_NET_APPLY_LOCK_FILE' image-verify/ax6-openclash-zerotier-bypass
+          grep -Fq '/var/lock/ax6-net-apply.lock' image-verify/ax6-zerotier-reconcile
+          grep -Fq 'flock -n 7' image-verify/ax6-zerotier-reconcile
+          grep -Fq 'flock -n 7' image-verify/ax6-openclash-zerotier-bypass
+          if grep -Fq 'lock "$LOCK_FILE"' image-verify/ax6-zerotier-reconcile image-verify/ax6-openclash-zerotier-bypass; then
+            echo "::error::Final rootfs ZeroTier helper still uses the unbounded /bin/lock utility"
+            exit 1
+          fi
           grep -Fqx 'START=91' image-verify/ax6-zerotier-reconcile.init
           if grep -Eq 'fw4[[:space:]]+reload|/etc/init\.d/(firewall|openclash|zerotier)[[:space:]]+(reload|restart)' \
               image-verify/ax6-zerotier-reconcile image-verify/ax6-openclash-zerotier-bypass; then
@@ -571,10 +604,6 @@ jobs:
             echo "METACUBEXD_REF=$METACUBEXD_REF"
             echo "METACUBEXD_COMMIT=$METACUBEXD_COMMIT"
             echo "METACUBEXD_ARCHIVE_SHA256=$METACUBEXD_ARCHIVE_SHA256"
-            echo "ZASHBOARD_REPO=$ZASHBOARD_REPO"
-            echo "ZASHBOARD_REF=$ZASHBOARD_REF"
-            echo "ZASHBOARD_COMMIT=$ZASHBOARD_COMMIT"
-            echo "ZASHBOARD_ARCHIVE_SHA256=$ZASHBOARD_ARCHIVE_SHA256"
             echo "DEVICE_MANIFEST_FILE=$manifest_file"
             echo "DEVICE_MANIFEST_SHA256=$manifest_sha256"
           } > upload/BUILD-PROVENANCE-AX6-IPQ.txt

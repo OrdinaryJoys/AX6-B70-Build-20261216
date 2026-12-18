@@ -1,6 +1,10 @@
 #!/bin/sh
 
-LOCK_FILE="${LOCK_FILE:-/var/lock/ax6-zerotier-reconcile.lock}"
+# RT-08: one bounded flock shared with the OpenClash apply lock (fd 8) and
+# ax6-zerotier-reconcile. Never use the unbounded BusyBox /bin/lock here:
+# set_firewall runs inside fw4's 30s include budget.
+LOCK_FILE="${AX6_NET_APPLY_LOCK_FILE:-${LOCK_FILE:-/var/lock/ax6-net-apply.lock}}"
+LOCK_TRIES="${AX6_NET_APPLY_LOCK_TRIES:-10}"
 PRIMARY_COMMENT="AX6 ZeroTier primary self bypass"
 UDP_COMMENT="AX6 ZeroTier UDP self bypass"
 LEGACY_COMMENT="AX6 ZeroTier self bypass"
@@ -29,19 +33,34 @@ valid_port() {
 
 acquire_lock() {
 	[ "${AX6_ZT_LOCK_HELD:-0}" = "1" ] && return 0
-	command -v lock >/dev/null 2>&1 || {
-		log_error "required /bin/lock utility is unavailable"
+	# OpenClash init passes AX6_NET_APPLY_LOCK_HELD=1 while it holds the
+	# shared apply flock; re-locking our own held file would self-deadlock.
+	[ "${AX6_NET_APPLY_LOCK_HELD:-0}" = "1" ] && return 0
+	command -v flock >/dev/null 2>&1 || {
+		log_error "required flock utility is unavailable"
 		return 1
 	}
+	case "$LOCK_TRIES" in ''|*[!0-9]*|0) LOCK_TRIES=10 ;; esac
 	mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null || return 1
-	lock "$LOCK_FILE" || return 1
+	exec 7>>"$LOCK_FILE" || return 1
+	lock_try=0
+	while ! flock -n 7; do
+		lock_try=$((lock_try + 1))
+		if [ "$lock_try" -ge "$LOCK_TRIES" ]; then
+			log_error "net apply lock timeout after ${LOCK_TRIES}s"
+			{ exec 7>&-; } 2>/dev/null || true
+			return 1
+		fi
+		sleep 1
+	done
 	LOCK_HELD=1
 }
 
 # shellcheck disable=SC2329 # Invoked by the EXIT trap.
 release_lock() {
 	[ "$LOCK_HELD" -eq 1 ] || return 0
-	lock -u "$LOCK_FILE" >/dev/null 2>&1 || true
+	flock -u 7 2>/dev/null || true
+	{ exec 7>&-; } 2>/dev/null || true
 	LOCK_HELD=0
 }
 

@@ -120,60 +120,44 @@ readelf -h "$CORE_DEST/clash_meta" 2>/dev/null | grep -Eq '^  Machine:[[:space:]
 echo "[diy.sh] OpenClash Meta AArch64 core installed"
 rm -f /tmp/clash_core.tar.gz
 
-# OpenClash: resolve each dashboard branch once, then download by immutable
-# commit so the final rootfs can be traced and reproduced.
+# OpenClash: resolve the metacubexd dashboard branch once, then download by
+# immutable commit so the final rootfs can be traced and reproduced.
 DASH_DIR="files/usr/share/openclash/ui"
 METACUBEXD_REPO="https://github.com/MetaCubeX/metacubexd.git"
 METACUBEXD_REF="gh-pages"
-ZASHBOARD_REPO="https://github.com/Zephyruso/zashboard.git"
-ZASHBOARD_REF="gh-pages-cdn-fonts"
+name="metacubexd"
+repo="$METACUBEXD_REPO"
+branch="$METACUBEXD_REF"
+commit=$(resolve_branch_commit "$repo" "$branch")
+owner_repo="${repo#https://github.com/}"
+owner_repo="${owner_repo%.git}"
+url="https://codeload.github.com/${owner_repo}/zip/${commit}"
+archive="/tmp/${name}.zip"
+extract_dir="/tmp/${name}_extract"
 mkdir -p "$DASH_DIR"
-for dash in \
-  "metacubexd:${METACUBEXD_REPO}:${METACUBEXD_REF}" \
-  "zashboard:${ZASHBOARD_REPO}:${ZASHBOARD_REF}"; do
-	name="${dash%%:*}"
-	rest="${dash#*:}"
-	repo="${rest%:*}"
-	branch="${rest##*:}"
-	commit=$(resolve_branch_commit "$repo" "$branch")
-	owner_repo="${repo#https://github.com/}"
-	owner_repo="${owner_repo%.git}"
-	url="https://codeload.github.com/${owner_repo}/zip/${commit}"
-	archive="/tmp/${name}.zip"
-	extract_dir="/tmp/${name}_extract"
-	echo "[diy.sh] Downloading $name dashboard at $commit..."
-	curl -fsSL --retry 3 --retry-delay 10 -o "$archive" "$url"
-	if unzip -Z1 "$archive" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
-		echo "[diy.sh] Unsafe path in $name dashboard archive" >&2
-		exit 2
-	fi
-	rm -rf "$extract_dir" "${DASH_DIR:?}/${name}" "${DASH_DIR:?}/${name}_backup"
-	mkdir -p "$extract_dir"
-	unzip -qo "$archive" -d "$extract_dir"
-	set -- "$extract_dir"/*
-	[ "$#" -eq 1 ] && [ -d "$1" ] || {
-		echo "[diy.sh] $name dashboard archive has an unexpected layout" >&2
-		exit 2
-	}
-	mv "$1" "$DASH_DIR/${name}"
-	[ -f "$DASH_DIR/${name}/index.html" ] || {
-		echo "[diy.sh] $name dashboard index.html is missing" >&2
-		exit 2
-	}
-	archive_sha=$(sha256sum "$archive" | awk '{print $1}')
-	case "$name" in
-		metacubexd)
-			METACUBEXD_COMMIT="$commit"
-			METACUBEXD_ARCHIVE_SHA256="$archive_sha"
-			;;
-		zashboard)
-			ZASHBOARD_COMMIT="$commit"
-			ZASHBOARD_ARCHIVE_SHA256="$archive_sha"
-			;;
-	esac
-	rm -rf "$extract_dir" "$archive"
-	echo "[diy.sh] $name dashboard installed"
-done
+echo "[diy.sh] Downloading $name dashboard at $commit..."
+curl -fsSL --retry 3 --retry-delay 10 -o "$archive" "$url"
+if unzip -Z1 "$archive" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
+  echo "[diy.sh] Unsafe path in $name dashboard archive" >&2
+  exit 2
+fi
+rm -rf "$extract_dir" "${DASH_DIR:?}/${name}"
+mkdir -p "$extract_dir"
+unzip -qo "$archive" -d "$extract_dir"
+set -- "$extract_dir"/*
+[ "$#" -eq 1 ] && [ -d "$1" ] || {
+  echo "[diy.sh] $name dashboard archive has an unexpected layout" >&2
+  exit 2
+}
+mv "$1" "$DASH_DIR/${name}"
+[ -f "$DASH_DIR/${name}/index.html" ] || {
+  echo "[diy.sh] $name dashboard index.html is missing" >&2
+  exit 2
+}
+METACUBEXD_COMMIT="$commit"
+METACUBEXD_ARCHIVE_SHA256=$(sha256sum "$archive" | awk '{print $1}')
+rm -rf "$extract_dir" "$archive"
+echo "[diy.sh] $name dashboard installed"
 
 # Track the official OpenClash branch without pinning a plugin version in the
 # repository. Resolve it once per build, then fetch that immutable commit so a
@@ -210,6 +194,8 @@ python3 "$REPO_ROOT/.github/scripts/inject-openclash-apply-serialization.py" app
   package/luci-app-openclash/root/etc/init.d/openclash
 python3 "$REPO_ROOT/.github/scripts/inject-openclash-state-generation.py" apply \
   package/luci-app-openclash/root/etc/init.d/openclash
+python3 "$REPO_ROOT/.github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py" apply \
+  package/luci-app-openclash/root/etc/init.d/openclash
 "$REPO_ROOT/AX6-IPQ/scripts/check-openclash-runtime-contract.sh" \
   package/luci-app-openclash/root/etc/init.d/openclash
 printf '%s\n' "$OPENCLASH_ACTUAL_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
@@ -231,23 +217,29 @@ printf '%s\n' "$OPENCLASH_ACTUAL_COMMIT" | grep -Eq '^[0-9a-f]{40}$' || {
   echo "METACUBEXD_REF=$METACUBEXD_REF"
   echo "METACUBEXD_COMMIT=$METACUBEXD_COMMIT"
   echo "METACUBEXD_ARCHIVE_SHA256=$METACUBEXD_ARCHIVE_SHA256"
-  echo "ZASHBOARD_REPO=$ZASHBOARD_REPO"
-  echo "ZASHBOARD_REF=$ZASHBOARD_REF"
-  echo "ZASHBOARD_COMMIT=$ZASHBOARD_COMMIT"
-  echo "ZASHBOARD_ARCHIVE_SHA256=$ZASHBOARD_ARCHIVE_SHA256"
 } > .openclash-build.env
 echo "[diy.sh] OpenClash ${OPENCLASH_ACTUAL_VERSION} from ${OPENCLASH_ACTUAL_COMMIT}"
 
 # ----------------------------------------------------
-# 切断 firewall4→kmod-nft-offload→kmod-nf-flow 依赖链
+# 禁用 FullCone + 切断 firewall4→kmod-nft-offload→kmod-nf-flow 依赖链
+# FullCone 的 kmod-nft-fullcone 由 firewall4 DEPENDS 里的 +kmod-nft-fullcone
+# 自动 select; 仅改 .config 会被 defconfig 重新拉回。在 defconfig 前删除依赖。
 # NSS ECM owns connection acceleration. firewall4's kmod-nft-offload dependency
 # pulls in the generic nf_flow_table path, which conflicts with that ownership.
 # Remove the dependency before defconfig so it cannot be selected again.
 # ----------------------------------------------------
 FW4_MK="package/network/config/firewall4/Makefile"
-if [ -f "$FW4_MK" ] && grep -q '^CONFIG_PACKAGE_kmod-qca-nss-drv=y' .config 2>/dev/null; then
-  sed -i 's/+kmod-nft-offload //' "$FW4_MK"
-  echo "[diy.sh] Removed +kmod-nft-offload from firewall4 DEPENDS (NSS provides offload)"
+if [ -f "$FW4_MK" ]; then
+  sed -i 's/+kmod-nft-fullcone //' "$FW4_MK"
+  if grep -q '+kmod-nft-fullcone' "$FW4_MK"; then
+    echo "[diy.sh] ERROR: firewall4 still selects kmod-nft-fullcone" >&2
+    exit 2
+  fi
+  echo "[diy.sh] Removed +kmod-nft-fullcone from firewall4 DEPENDS (FullCone disabled)"
+  if grep -q '^CONFIG_PACKAGE_kmod-qca-nss-drv=y' .config 2>/dev/null; then
+    sed -i 's/+kmod-nft-offload //' "$FW4_MK"
+    echo "[diy.sh] Removed +kmod-nft-offload from firewall4 DEPENDS (NSS provides offload)"
+  fi
 fi
 
 # ----------------------------------------------------

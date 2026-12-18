@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Bind the two security-backported Vim IPKs to an existing SquashFS, read-only.
+"""Bind the security-backported Vim tiny IPK to an existing SquashFS, read-only.
 
+Genmini C2 ships vim (tiny) only; vim-fuller/vim-runtime are intentionally absent.
 No filesystem extraction, installation or execution of target files. ELF checking
 here is identity only, not full ELF/ABI validation or proof of exploit resistance.
 """
@@ -21,8 +22,8 @@ ART = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ART)
 Invalid, require, sha = ART.Invalid, ART.require, ART.sha
 VERSION = '9.2.1014-r2'
-PACKAGES = ('vim-fuller', 'vim-runtime')
-LEGACY = ('vim', 'vim-full')
+PACKAGES = ('vim',)
+LEGACY = ('vim-full', 'vim-fuller', 'vim-runtime')
 XXD_VERSION = '2026.06.16-r2'
 
 
@@ -81,16 +82,11 @@ def listing_entries(text, wanted):
     return result
 
 
-def exact_runtime_dependency(value):
-    clauses = [x.strip() for x in value.split(',')]
-    matches = [x for x in clauses if re.search(r'(?<![A-Za-z0-9_.+-])vim-runtime(?![A-Za-z0-9_.+-])', x)]
-    # BuildPackage emits both DEPENDS (+vim-runtime) and EXTRA_DEPENDS (=version).
-    # Their comma-separated conjunction retains the exact pin. Permit this one
-    # known redundant bare clause, never alternatives or a second constraint.
-    constrained = [x for x in matches if x != 'vim-runtime']
-    require(len(constrained) == 1 and len(matches) - len(constrained) <= 1 and
-            re.fullmatch(r'vim-runtime\s*\(=\s*' + re.escape(VERSION) + r'\)', constrained[0]),
-            'vim-fuller must have one exact vim-runtime (= ' + VERSION + ') dependency')
+def forbid_runtime_dependency(value):
+    """The shipped tiny Vim must not pull the discarded runtime/full providers."""
+    for name, _, _ in dependency_atoms(value):
+        require(name not in ('vim-runtime', 'vim-full', 'vim-fuller'),
+                'vim-tiny must not depend on a legacy Vim runtime/full package')
 
 
 def dependency_atoms(value):
@@ -139,7 +135,7 @@ def selected_ipks(directory, names=PACKAGES):
             require(compressed.is_file() and not compressed.is_symlink(), 'Packages.gz is not a regular file')
             require(gzip.decompress(compressed.read_bytes()) == raw_index, 'Packages.gz differs from Packages')
         # Only selected records/IPKs are materialized; do not decode every IPK
-        # in a potentially large feed just to audit two or three Vim packages.
+        # in a potentially large feed just to audit the selected Vim/xxd packages.
         records = ART.fields(raw_index.decode('utf-8'))
         selected = [r for r in records if r.get('Package') == name]
         require(len(selected) == 1, 'missing/duplicate Vim package index record: ' + name)
@@ -184,7 +180,8 @@ def package_contract(packages, status):
     installed = installed_records(status)
     expected = set(PACKAGES) | ({'xxd'} if 'xxd' in installed else set())
     require(set(packages) == expected, 'selected package set differs (including optional xxd)')
-    require(not set(LEGACY).intersection(installed), 'legacy vim/vim-full provider remains installed')
+    require(not set(LEGACY).intersection(installed),
+            'legacy vim-full/vim-fuller/vim-runtime provider remains installed')
     require(set(PACKAGES) <= set(installed), 'required Vim package is not installed')
     arch = set()
     for name in packages:
@@ -199,8 +196,8 @@ def package_contract(packages, status):
                 dependency_atoms(current.get('Depends', '')),
                 'Vim control/status dependency metadata differs: ' + name)
     require(arch == {'aarch64_cortex-a53'}, 'Vim packages are not the expected AArch64 target architecture')
-    exact_runtime_dependency(packages['vim-fuller']['control'].get('Depends', ''))
-    exact_runtime_dependency(installed['vim-fuller'].get('Depends', ''))
+    forbid_runtime_dependency(packages['vim']['control'].get('Depends', ''))
+    forbid_runtime_dependency(installed['vim'].get('Depends', ''))
     return installed
 
 
@@ -216,14 +213,14 @@ def payload_contract(packages):
             if member.issym():
                 safe_listing_path(member.linkname)
             if path in combined:
-                require(member.isdir() and combined[path][0].isdir(), 'payload is claimed by both Vim packages: ' + path)
+                require(member.isdir() and combined[path][0].isdir(), 'payload is claimed by two selected packages: ' + path)
             else:
                 combined[path] = entry
             owners.setdefault(path, []).append(name)
     require('usr/bin/vim' in combined and combined['usr/bin/vim'][0].isfile() and
-            combined['usr/bin/vim'][0].mode == 0o755 and owners['usr/bin/vim'] == ['vim-fuller'],
-            'usr/bin/vim must be a regular 0755 vim-fuller payload')
-    for name, path in [('vim-fuller', 'usr/bin/vim')] + ([('xxd', 'usr/bin/xxd')] if 'xxd' in packages else []):
+            combined['usr/bin/vim'][0].mode == 0o755 and owners['usr/bin/vim'] == ['vim'],
+            'usr/bin/vim must be a regular 0755 vim-tiny payload')
+    for name, path in [('vim', 'usr/bin/vim')] + ([('xxd', 'usr/bin/xxd')] if 'xxd' in packages else []):
         require(path in combined and combined[path][0].isfile() and combined[path][0].mode == 0o755 and
                 owners[path] == [name], 'executable must be regular 0755 owned payload: ' + path)
         binary = combined[path][1]

@@ -151,9 +151,9 @@ for name, expected, diagnostic in scope_cases:
         retained_root = retained / 'root'
         retained_root.write_bytes(b'controlled retained-path fixture, not SquashFS')
         manifest = target / 'ax6.manifest'
-        manifest.write_text('vim-fuller - 9.2.1014-r2\n')
+        manifest.write_text('vim - 9.2.1014-r2\n')
         (fixture / 'image-verify/opkg-status').write_text(
-            'Package: vim-fuller\nVersion: 9.2.1014-r2\nStatus: install ok installed\n\n')
+            'Package: vim\nVersion: 9.2.1014-r2\nStatus: install ok installed\n\n')
         (fixture / '.github').mkdir()
         (fixture / '.github/scripts').symlink_to(root / '.github/scripts', target_is_directory=True)
         environment = os.environ.copy()
@@ -189,11 +189,11 @@ for name, expected, diagnostic in scope_cases:
         elif name in ('zero-manifests', 'manifest-only-in-rootfs-directory'):
             manifest.unlink()
             if name == 'manifest-only-in-rootfs-directory':
-                (retained / 'ax6.manifest').write_text('vim-fuller - 9.2.1014-r2\n')
+                (retained / 'ax6.manifest').write_text('vim - 9.2.1014-r2\n')
         elif name == 'two-manifests':
-            (target / 'other.manifest').write_text('vim-fuller - 9.2.1014-r2\n')
+            (target / 'other.manifest').write_text('vim - 9.2.1014-r2\n')
         elif name == 'mismatched-manifest':
-            manifest.write_text('vim-fuller - 9.2.1014-r3\n')
+            manifest.write_text('vim - 9.2.1014-r3\n')
         result = subprocess.run(bash + ['-c', prefix + extra + root_selector + gate + '\nprintf completed'],
                                 cwd=fixture, env=environment, capture_output=True, text=True, timeout=10)
         assert result.returncode == expected, (name, result.returncode, result.stdout, result.stderr)

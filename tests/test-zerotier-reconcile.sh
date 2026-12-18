@@ -12,9 +12,10 @@ cleanup_test() {
 trap cleanup_test EXIT HUP INT TERM
 mkdir -p "$TMP/bin" "$TMP/fw" "$TMP/nft-state"
 
-cat > "$TMP/bin/lock" <<'EOF'
+# RT-08: shared bounded flock replaces the per-service /bin/lock state file.
+cat > "$TMP/bin/flock" <<'EOF'
 #!/bin/sh
-[ "${LOCK_BUSY:-0}" = 1 ] && [ "${1:-}" != -u ] && exit 1
+[ "${LOCK_BUSY:-0}" = 1 ] && [ "${1:-}" = -n ] && exit 1
 exit 0
 EOF
 
@@ -160,6 +161,7 @@ run_reconcile() {
 	PATH="$TMP/bin:$PATH" FW_PATH="$TMP/fw" INPUT_FILE="$TMP/fw/input.nft" \
 		FORWARD_FILE="$TMP/fw/forward.nft" SRCNAT_FILE="$TMP/fw/srcnat.nft" \
 		STATE_FILE="$TMP/state" LOCK_FILE="$TMP/lock" STABLE_DELAY=0 \
+		AX6_NET_APPLY_LOCK_TRIES=1 \
 		BYPASS_HELPER="$TMP/bin/bypass" \
 		sh "$ROOT/AX6-IPQ/files/usr/sbin/ax6-zerotier-reconcile" --once
 }
@@ -168,6 +170,7 @@ run_dry_run() {
 	PATH="$TMP/bin:$PATH" FW_PATH="$TMP/fw" INPUT_FILE="$TMP/fw/input.nft" \
 		FORWARD_FILE="$TMP/fw/forward.nft" SRCNAT_FILE="$TMP/fw/srcnat.nft" \
 		STATE_FILE="$TMP/state" LOCK_FILE="$TMP/lock" STABLE_DELAY=0 \
+		AX6_NET_APPLY_LOCK_TRIES=1 \
 		BYPASS_HELPER="$TMP/bin/bypass" \
 		sh "$ROOT/AX6-IPQ/files/usr/sbin/ax6-zerotier-reconcile" --dry-run
 }
@@ -320,5 +323,13 @@ sed 's/counter /counter packets 0 bytes 0 /; s/$/ # handle 82/' "$TMP/fw/srcnat.
 : > "$NFT_APPLY_LOG"
 run_reconcile
 [ ! -s "$NFT_APPLY_LOG" ]
+
+ROOT_RECONCILE="$ROOT/AX6-IPQ/files/usr/sbin/ax6-zerotier-reconcile"
+grep -Fq 'AX6_NET_APPLY_LOCK_FILE' "$ROOT_RECONCILE"
+grep -Fq '/var/lock/ax6-net-apply.lock' "$ROOT_RECONCILE"
+if grep -Fq 'lock "$LOCK_FILE"' "$ROOT_RECONCILE"; then
+	echo 'reconciler still uses the unbounded lock utility' >&2
+	exit 1
+fi
 
 echo 'test-zerotier-reconcile: PASS'

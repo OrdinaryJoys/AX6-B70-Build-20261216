@@ -48,7 +48,7 @@ def elf():
 
 def controls():
     result = {name: {'Package': name, 'Version': V.VERSION, 'Architecture': 'aarch64_cortex-a53',
-                   'Depends': 'vim-runtime (= ' + V.VERSION + '), libc, vim-runtime' if name == 'vim-fuller' else 'libc'}
+                   'Depends': 'libc, libncurses'}
             for name in V.PACKAGES}
     result['xxd'] = {'Package': 'xxd', 'Version': V.XXD_VERSION,
                      'Architecture': 'aarch64_cortex-a53', 'Depends': 'libc'}
@@ -60,11 +60,10 @@ def control_text(control):
 
 
 def payload_entries():
-    return {'vim-fuller': [('usr', 'd', 0o755, None), ('usr/bin', 'd', 0o755, None),
-                            ('usr/bin/vim', '-', 0o755, elf()), ('usr/bin/vimdiff', 'l', 0o777, 'vim')],
-            'vim-runtime': [('usr', 'd', 0o755, None), ('usr/share', 'd', 0o755, None),
-                            ('usr/share/vim', 'd', 0o755, None),
-                            ('usr/share/vim/defaults.vim', '-', 0o644, b'fixture runtime\n')],
+    return {'vim': [('usr', 'd', 0o755, None), ('usr/bin', 'd', 0o755, None),
+                    ('usr/bin/vim', '-', 0o755, elf()),
+                    ('usr/share', 'd', 0o755, None), ('usr/share/vim', 'd', 0o755, None),
+                    ('usr/share/vim/defaults.vim', '-', 0o644, b'fixture defaults\n')],
             'xxd': [('usr', 'd', 0o755, None), ('usr/bin', 'd', 0o755, None),
                     ('usr/bin/xxd', '-', 0o755, elf())]}
 
@@ -141,20 +140,16 @@ class Tests(unittest.TestCase):
     def test_positive_counts_and_scope(self):
         r = self.check()
         self.assertEqual(r['regular_files_checked'], 2)
-        self.assertEqual(r['symlinks_checked'], 1)
+        self.assertEqual(r['symlinks_checked'], 0)
         self.assertEqual(r['directories_type_checked'], 4)
         self.assertEqual(r['status'], 'PASS_VIM_IPK_ROOTFS_BINDING_ONLY')
 
     def test_old_version(self):
-        self.p['vim-fuller']['control']['Version'] = '9.2.0-r1'
+        self.p['vim']['control']['Version'] = '9.2.0-r1'
         self.reject('version differs')
 
     def test_status_version_differs(self):
         self.reject('version differs', status_text=status(self.p).replace(V.VERSION, '9.2.1014-r1', 1))
-
-    def test_runtime_version_differs(self):
-        self.p['vim-runtime']['control']['Version'] = '9.2.1014-r1'
-        self.reject('version differs')
 
     def test_architecture_mismatch(self):
         self.reject('architecture differs', status_text=status(self.p).replace('aarch64_cortex-a53', 'mips', 1))
@@ -168,16 +163,15 @@ class Tests(unittest.TestCase):
         self.reject('dependency metadata differs', status_text=status(self.p).replace('libc, ', '', 1))
 
     def test_real_opkg_constraint_spacing(self):
-        # Real 37564920412 control has '=9.2.1014-r2', while opkg status
-        # writes '= 9.2.1014-r2'. Previous fixtures copied control verbatim.
-        self.p['vim-fuller']['control']['Depends'] = 'vim-runtime (=9.2.1014-r2), libc, vim-runtime'
+        # opkg status serializes '=9.2.1014-r2' as '= 9.2.1014-r2'.
+        self.p['vim']['control']['Depends'] = 'libc, libncurses (=9.2.1014-r2)'
         current = status(self.p).replace('(=9.2.1014-r2)', '(= 9.2.1014-r2)')
         self.assertTrue(self.check(status_text=current)['status'].startswith('PASS_'))
 
     def test_dependency_atoms_only_spacing_changes(self):
-        original = 'vim-runtime (=9.2.1014-r2), libc, vim-runtime'
-        for value in ['vim-runtime (= 9.2.1014-r2), libc, vim-runtime',
-                      ' vim-runtime\t( =\t9.2.1014-r2 ),\tlibc , vim-runtime ']:
+        original = 'libc, libncurses (=9.2.1014-r2)'
+        for value in ['libc, libncurses (= 9.2.1014-r2)',
+                      ' libc ,\tlibncurses\t( =\t9.2.1014-r2 ) ']:
             with self.subTest(value=value):
                 self.assertEqual(V.dependency_atoms(original), V.dependency_atoms(value))
 
@@ -187,19 +181,17 @@ class Tests(unittest.TestCase):
 
     def test_dependency_metadata_semantic_changes_refused(self):
         current = status(self.p)
-        original = 'vim-runtime (= 9.2.1014-r2), libc, vim-runtime'
-        for altered in ['vim-runtime (>= 9.2.1014-r2), libc, vim-runtime',
-                        'vim-runtime (= 9.2.1014-r1), libc, vim-runtime',
-                        'vim-runtime, libc, vim-runtime',
-                        'vim-runtime (= 9.2.1014-r2), libother, vim-runtime',
-                        'libc, vim-runtime (= 9.2.1014-r2), vim-runtime',
-                        'vim-runtime (= 9.2.1014-r2), libc',
-                        'vim-runtime (= 9.2.1014-r2), libc, vim-runtime, vim-runtime']:
+        original = 'libc, libncurses'
+        for altered in ['libncurses, libc',
+                        'libc, libncurses, libncurses',
+                        'libc',
+                        'libc, libother',
+                        'libc (= 1), libncurses']:
             with self.subTest(altered=altered):
                 self.reject('dependency metadata differs', status_text=current.replace(original, altered))
 
     def test_dependency_unsupported_grammar_fail_closed(self):
-        for value in ['libc,', ',libc', 'libc,,vim-runtime', 'libc | libother',
+        for value in ['libc,', ',libc', 'libc,,libncurses', 'libc | libother',
                       'libc (== 1)', 'libc (>> 1)', 'libc (<< 1)', 'libc (=)',
                       'libc (= 1 2)', 'libc (= 1) ignored', 'libc\n', 'libc\r',
                       'libc\x00', 'libc\u00a0', 'libc [arm64]', '+libc',
@@ -212,18 +204,17 @@ class Tests(unittest.TestCase):
         self.assertEqual(V.dependency_atoms('libc (>=1.2:3~rc-4), libc, libncurses6'),
                          (('libc', '>=', '1.2:3~rc-4'), ('libc', None, None), ('libncurses6', None, None)))
 
-    def test_exact_dependency_negatives(self):
-        for dep in ['libc', 'vim-runtime', 'vim-runtime (>= ' + V.VERSION + ')',
-                    'vim-runtime (= 9.2.0-r1)', 'vim-runtime (= ' + V.VERSION + ') | libc',
-                    'vim-runtime (= ' + V.VERSION + '), vim-runtime (= ' + V.VERSION + ')',
-                    'vim-runtime (= ' + V.VERSION + '), vim-runtime, vim-runtime']:
+    def test_legacy_runtime_dependency_refused(self):
+        for dep in ['vim-runtime', 'vim-runtime (= ' + V.VERSION + ')',
+                    'libc, vim-runtime', 'vim-fuller', 'vim-full',
+                    'libc, vim-fuller (= ' + V.VERSION + ')']:
             with self.subTest(dep=dep):
                 p = fixture()
-                p['vim-fuller']['control']['Depends'] = dep
-                self.reject('one exact vim-runtime|unsupported dependency grammar', packages=p)
+                p['vim']['control']['Depends'] = dep
+                self.reject('must not depend on a legacy', packages=p)
 
-    def test_exact_dependency_without_redundant_bare_clause(self):
-        self.p['vim-fuller']['control']['Depends'] = 'libc, vim-runtime (= ' + V.VERSION + ')'
+    def test_tiny_dependency_without_runtime_accepted(self):
+        self.p['vim']['control']['Depends'] = 'libc, libncurses (= ' + V.VERSION + ')'
         self.assertTrue(self.check()['status'].startswith('PASS_'))
 
     def test_legacy_installed(self):
@@ -232,10 +223,10 @@ class Tests(unittest.TestCase):
                 self.reject('legacy', status_text=status(self.p, f'Package: {name}\nStatus: install ok installed\n'))
 
     def test_held_legacy_installed(self):
-        self.reject('legacy', status_text=status(self.p, 'Package: vim\nStatus: hold ok installed\n'))
+        self.reject('legacy', status_text=status(self.p, 'Package: vim-fuller\nStatus: hold ok installed\n'))
 
     def test_duplicate_status(self):
-        self.reject('duplicate status', status_text=status(self.p, 'Package: vim-runtime\nStatus: deinstall ok config-files\n'))
+        self.reject('duplicate status', status_text=status(self.p, 'Package: vim\nStatus: deinstall ok config-files\n'))
 
     def test_not_installed(self):
         self.reject('not installed', status_text=status(self.p).replace('install ok installed', 'deinstall ok config-files', 1))
@@ -244,18 +235,18 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.check(status_text=status(self.p).replace('install ok installed', 'install user installed'))['status'].startswith('PASS_'))
 
     def test_wrong_elf(self):
-        member, _ = self.p['vim-fuller']['payload']['usr/bin/vim']
-        self.p['vim-fuller']['payload']['usr/bin/vim'] = (member, b'not ELF')
+        member, _ = self.p['vim']['payload']['usr/bin/vim']
+        self.p['vim']['payload']['usr/bin/vim'] = (member, b'not ELF')
         self.reject('ELF64')
 
     def test_wrong_elf_machine(self):
-        member, content = self.p['vim-fuller']['payload']['usr/bin/vim']
+        member, content = self.p['vim']['payload']['usr/bin/vim']
         content = bytearray(content)
         struct.pack_into('<H', content, 18, 62)
-        self.p['vim-fuller']['payload']['usr/bin/vim'] = (member, bytes(content))
+        self.p['vim']['payload']['usr/bin/vim'] = (member, bytes(content))
         self.reject('ELF64')
 
-    def test_changed_runtime_bytes(self):
+    def test_changed_defaults_bytes(self):
         cat = rootcat(self.p)
         self.reject('bytes differ', cat=lambda path: b'X' + cat(path)[1:] if path.endswith('defaults.vim') else cat(path))
 
@@ -264,13 +255,13 @@ class Tests(unittest.TestCase):
         self.reject('bytes differ', cat=lambda path: b'X' + cat(path)[1:] if path == 'usr/bin/vim' else cat(path))
 
     def test_wrong_binary_mode_in_ipk(self):
-        self.p['vim-fuller']['payload']['usr/bin/vim'][0].mode = 0o777
+        self.p['vim']['payload']['usr/bin/vim'][0].mode = 0o777
         self.reject('regular 0755')
 
     def test_wrong_rootfs_mode(self):
         self.reject('mode differs', listing_text=listing(self.p).replace('-rwxr-xr-x', '-rwxrwxrwx'))
 
-    def test_wrong_runtime_mode(self):
+    def test_wrong_defaults_mode(self):
         self.reject('mode differs', listing_text=listing(self.p).replace('-rw-r--r--', '-rwxr-xr-x'))
 
     def test_binary_replaced_by_symlink(self):
@@ -282,6 +273,12 @@ class Tests(unittest.TestCase):
         self.reject('missing/unparseable', listing_text='\n'.join(x for x in listing(self.p).splitlines() if 'defaults.vim' not in x))
 
     def test_symlink_target_changed(self):
+        member = tarfile.TarInfo('usr/bin/vi')
+        member.type = tarfile.SYMTYPE
+        member.linkname = 'vim'
+        member.mode = 0o777
+        self.p['vim']['payload']['usr/bin/vi'] = (member, None)
+        self.assertTrue(self.check()['status'].startswith('PASS_'))
         self.reject('symlink target differs', listing_text=listing(self.p).replace(' -> vim', ' -> other'))
 
     def test_duplicate_listing(self):
@@ -289,20 +286,20 @@ class Tests(unittest.TestCase):
 
     def test_unsafe_archive_path(self):
         with self.assertRaisesRegex(V.Invalid, 'unsafe archive'):
-            V.ART.read_ipk(ipk('vim-runtime', entries=[('../outside', '-', 0o644, b'x')]))
+            V.ART.read_ipk(ipk('vim', entries=[('../outside', '-', 0o644, b'x')]))
 
     def test_unsafe_archive_link(self):
         with self.assertRaisesRegex(V.Invalid, 'escapes image root'):
-            V.ART.read_ipk(ipk('vim-runtime', entries=[('usr/bad', 'l', 0o777, '../../outside')]))
+            V.ART.read_ipk(ipk('vim', entries=[('usr/bad', 'l', 0o777, '../../outside')]))
 
     def test_hardlink_rejected(self):
-        control, payload = V.ART.read_ipk(ipk('vim-runtime', entries=[('usr/a', '-', 0o644, b'x'), ('usr/b', 'h', 0o644, 'usr/a')]))
-        self.p['vim-runtime'].update(control=control, payload=payload)
+        control, payload = V.ART.read_ipk(ipk('vim', entries=[('usr/a', '-', 0o644, b'x'), ('usr/b', 'h', 0o644, 'usr/a')]))
+        self.p['vim'].update(control=control, payload=payload)
         self.reject('hardlink payload unsupported')
 
     def test_newline_path_rejected(self):
-        control, payload = V.ART.read_ipk(ipk('vim-runtime', entries=[('usr/bad\nname', '-', 0o644, b'x')]))
-        self.p['vim-runtime'].update(control=control, payload=payload)
+        control, payload = V.ART.read_ipk(ipk('vim', entries=[('usr/bad\nname', '-', 0o644, b'x')]))
+        self.p['vim'].update(control=control, payload=payload)
         self.reject('unsafe listing')
 
     def test_feed_unique_and_real_ipk(self):
@@ -310,7 +307,7 @@ class Tests(unittest.TestCase):
             root = Path(tmp)
             feed(root)
             self.assertEqual(set(V.selected_ipks(root)), set(V.PACKAGES))
-            (root / 'vim-fuller_duplicate.ipk').write_bytes(ipk('vim-fuller'))
+            (root / 'vim_duplicate.ipk').write_bytes(ipk('vim'))
             with self.assertRaisesRegex(V.Invalid, 'exactly one'):
                 V.selected_ipks(root)
 
@@ -406,7 +403,7 @@ class Tests(unittest.TestCase):
     def test_invalid_ipk_envelope(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / 'vim-fuller_bad.ipk').write_bytes(b'not an ipk')
+            (root / 'vim_bad.ipk').write_bytes(b'not an ipk')
             with self.assertRaises(V.Invalid):
                 V.selected_ipks(root)
 
@@ -414,8 +411,8 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             target = root / 'real.bin'
-            target.write_bytes(ipk('vim-fuller'))
-            (root / 'vim-fuller_bad.ipk').symlink_to(target)
+            target.write_bytes(ipk('vim'))
+            (root / 'vim_bad.ipk').symlink_to(target)
             with self.assertRaisesRegex(V.Invalid, 'not a regular file'):
                 V.selected_ipks(root)
 
@@ -423,7 +420,7 @@ class Tests(unittest.TestCase):
         for i in range(20):
             member = tarfile.TarInfo('usr/share/vim/extra' + str(i))
             member.mode = 0o644
-            self.p['vim-runtime']['payload'][member.name] = (member, b'x')
+            self.p['vim']['payload'][member.name] = (member, b'x')
         original = rootcat(self.p)
         lock, counters = threading.Lock(), {'active': 0, 'peak': 0}
         def cat(path):

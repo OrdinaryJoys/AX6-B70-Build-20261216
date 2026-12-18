@@ -12,9 +12,15 @@ cleanup_test() {
 trap cleanup_test EXIT HUP INT TERM
 mkdir -p "$TMP/bin" "$TMP/nft-state"
 
-cat > "$TMP/bin/lock" <<'EOF'
+# RT-08: the bypass now uses the shared bounded flock, not /bin/lock.
+cat > "$TMP/bin/flock" <<'EOF'
 #!/bin/sh
-exit 0
+[ -n "${FLOCK_LOG:-}" ] && printf '%s\n' "$*" >> "$FLOCK_LOG"
+case "$1" in
+    -n) [ "${FLOCK_BUSY:-0}" = 1 ] && exit 1; exit 0 ;;
+    -u) exit 0 ;;
+    *) exit 1 ;;
+esac
 EOF
 
 cat > "$TMP/bin/uci" <<'EOF'
@@ -68,6 +74,7 @@ chmod +x "$TMP/bin/"*
 export NFT_STATE="$TMP/nft-state"
 export NFT_CHECK_LOG="$TMP/nft-check.log"
 export NFT_APPLY_LOG="$TMP/nft-apply.log"
+export FLOCK_LOG="$TMP/flock.log"
 for chain in openclash_output openclash_mangle_output openclash_output_v6 openclash_mangle_output_v6; do
     : > "$TMP/nft-state/$chain"
 done
@@ -117,6 +124,28 @@ if grep -Fq 29993 "$NFT_APPLY_LOG"; then
     exit 1
 fi
 
+# RT-08: a busy shared flock is bounded and skips without nft mutation.
+: > "$NFT_APPLY_LOG"
+: > "$FLOCK_LOG"
+FLOCK_BUSY=1 AX6_NET_APPLY_LOCK_TRIES=1 run_helper --sync 9993 19993 29993
+[ ! -s "$NFT_APPLY_LOG" ]
+[ "$(grep -c -- '-n 7' "$FLOCK_LOG")" -eq 1 ]
+
+# RT-08: the OpenClash init holds the shared apply lock (fd 8) and passes the
+# holder marker; the bypass must not try to re-acquire its own held flock.
+: > "$NFT_APPLY_LOG"
+: > "$FLOCK_LOG"
+FLOCK_BUSY=1 AX6_NET_APPLY_LOCK_HELD=1 run_helper --sync 9993 19993 29993
+[ "$(grep -Fc 'AX6 ZeroTier primary self bypass' "$NFT_APPLY_LOG")" -eq 4 ]
+[ ! -s "$FLOCK_LOG" ]
+
+# RT-08: the reconciler holds the shared flock and passes AX6_ZT_LOCK_HELD=1.
+: > "$NFT_APPLY_LOG"
+: > "$FLOCK_LOG"
+FLOCK_BUSY=1 AX6_ZT_LOCK_HELD=1 run_helper --sync 9993 19993 29993
+[ "$(grep -Fc 'AX6 ZeroTier primary self bypass' "$NFT_APPLY_LOG")" -eq 4 ]
+[ ! -s "$FLOCK_LOG" ]
+
 # Disabling router self proxy cleans owned rules without inserting replacements.
 cat > "$TMP/nft-state/openclash_output" <<'EOF'
 meta l4proto { tcp, udp } th sport { 9993, 19993, 29993 } counter return comment "AX6 ZeroTier self bypass" # handle 42
@@ -144,7 +173,24 @@ EOF
 chmod 0755 "$TMP/openclash.init"
 "$ROOT/.github/scripts/inject-openclash-zerotier-hook.sh" "$TMP/openclash.init"
 [ "$(grep -Fc '/usr/bin/ax6-openclash-zerotier-bypass' "$TMP/openclash.init")" -eq 2 ]
+grep -Fq 'AX6_NET_APPLY_LOCK_HELD="${ax6_apply_lock_held:-0}" /usr/bin/ax6-openclash-zerotier-bypass' "$TMP/openclash.init"
 "$ROOT/.github/scripts/inject-openclash-zerotier-hook.sh" "$TMP/openclash.init"
 [ "$(grep -Fc '/usr/bin/ax6-openclash-zerotier-bypass' "$TMP/openclash.init")" -eq 2 ]
+
+# RT-08: a pre-B83 hook line is upgraded in place, not duplicated.
+cat > "$TMP/openclash-legacy.init" <<'EOF'
+#!/bin/sh
+if [ -f "/etc/openclash/custom/openclash_custom_firewall_rules.sh" ]; then
+   chmod +x /etc/openclash/custom/openclash_custom_firewall_rules.sh
+   /etc/openclash/custom/openclash_custom_firewall_rules.sh
+fi
+
+if [ -x /usr/bin/ax6-openclash-zerotier-bypass ]; then
+   /usr/bin/ax6-openclash-zerotier-bypass || LOG_ERROR "Set ZeroTier self-proxy bypass failed"
+fi
+EOF
+"$ROOT/.github/scripts/inject-openclash-zerotier-hook.sh" "$TMP/openclash-legacy.init"
+[ "$(grep -Fc '/usr/bin/ax6-openclash-zerotier-bypass' "$TMP/openclash-legacy.init")" -eq 2 ]
+grep -Fq 'AX6_NET_APPLY_LOCK_HELD="${ax6_apply_lock_held:-0}" /usr/bin/ax6-openclash-zerotier-bypass' "$TMP/openclash-legacy.init"
 
 echo 'test-openclash-zerotier-bypass: PASS'
