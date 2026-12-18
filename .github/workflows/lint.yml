@@ -696,10 +696,10 @@ jobs:
           grep -Fq 'apply-vim-security-backport.py check openwrt/feeds/packages' "$workflow"
           grep -Fq "apply-vim-security-backport.py prepared \"\$vim_source\"" "$workflow"
           case "$SOURCE_TRACKING_BRANCH" in
-            codex/*|rc-safe/*|rc-perf/*|fix/*|build/*)
+            codex/*|rc-safe/*|rc-perf/*|fix/*|build/*|test/*)
               ;;
             *)
-              echo "::error::unexpected source tracking branch: $SOURCE_TRACKING_BRANCH (expected codex/*, rc-safe/*, rc-perf/*, fix/*, or build/*)"
+              echo "::error::unexpected source tracking branch: $SOURCE_TRACKING_BRANCH (expected codex/*, rc-safe/*, rc-perf/*, fix/*, build/*, or test/*)"
               exit 1
               ;;
           esac

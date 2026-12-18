@@ -177,7 +177,7 @@ SH
 
 fd_line=$(grep -F 'ax6_close_fd_if_open 8; ax6_close_fd_if_open 9; ax6_close_fd_if_open 1000;' "$TMP/target")
 fd_line=$(printf '%s\n' "$fd_line" | sed "s|/usr/share/openclash/openclash.sh|$TMP/stub-openclash.sh|")
-sh "$TMP/fd-driver.sh" "$fd_line" "$TMP"
+bash "$TMP/fd-driver.sh" "$fd_line" "$TMP"
 for n in 8 9 1000; do
     grep -Fqx "CLOSED $n" "$TMP/fd.log" || {
         echo "RT-13 background child inherited fd $n" >&2
@@ -186,7 +186,7 @@ for n in 8 9 1000; do
 done
 
 # Positive control: the same probe sees inherited fds without the close.
-sh "$TMP/fd-driver.sh" "( $TMP/stub-openclash.sh ) &" "$TMP"
+bash "$TMP/fd-driver.sh" "( $TMP/stub-openclash.sh ) &" "$TMP"
 for n in 8 9 1000; do
     grep -Fqx "OPEN $n" "$TMP/fd.log" || {
         echo "RT-13 fd probe is insensitive for fd $n" >&2
