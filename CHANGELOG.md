@@ -14,6 +14,15 @@
 
 ### 变更
 
+- B80（B80 team review 后的 P1/P3 修复）：
+  * B-01+B-05+B-07：fw-check non-TUN IPv4 throw 校验；IPv4 CIDR 严格校验（octet≤255/plen≤32；bare=/32；raw0要求全部7条）；
+    throw 覆盖判断改 CIDR 包含（上游 proxy_throw_route_add、v6 reassert helper、fw-check 三处同步，修 10.0.0.1/16 误跳10/8）；
+  * B-03/B-02/B-06：non-TUN >2 duplicate 先判2；priority/duplicate 顺序；exact/fake6 selector 白名单；dead flag 与 malformed throw→2；
+  * B-04（部分）：fw4 base chain hook/type 异常→2（不自动 reload 循环）；
+  * A-08：effective state 路径支持 AX6_FW_EFFECTIVE_STATE；guard 测试用临时 state，不写默认 /tmp；
+  * tests：43+ → 44+；fixture throw 改 init 语义（修 B-01 48/192 陷阱）；
+    新增 throw-CIDR 行为测试并接入 lint/build；non-TUN throw auto repair、CIDR、raw0、selector、dead、non-TUN IPv6。
+  * 未做（B81/设计）：A-01/E-01/E-02 锁/30s/procd 成套设计、state applied/generation、B-09 stale1887、D-02 刷前备份决策。
 - B79（P1 第二轮残余修复）：
   * reload flock 移到 get_config 之前（reload_service 顶部），state 发布在锁内；
     v6 injector 改为仅按 reload_service header 定位，兼容锁块在 get_config 前；

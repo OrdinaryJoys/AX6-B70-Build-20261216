@@ -23,6 +23,15 @@ start_service()
 {
    ax6_proxy_apply_firewall || return $?
 }
+proxy_throw_route_add()
+{
+   local cidr fakeprefix
+   fakeprefix=$(echo "$1" | cut -d'/' -f1 | cut -d'.' -f1,2)
+   for cidr in $PROXY_THROW_NETS; do
+      [ "$(echo "$cidr" | cut -d'.' -f1,2)" = "$fakeprefix" ] && continue
+      ip route replace throw "$cidr" table "$PROXY_ROUTE_TABLE" 2>/dev/null
+   done
+}
 reload_service()
 {
    get_config

@@ -18,6 +18,40 @@ function scalar(value) {
 	return value;
 }
 
+function parse_ipv4_cidr(value) {
+	let m = match(value, /^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})(\/([0-9]{1,2}))?$/);
+	if (!m) return null;
+	let octets = [];
+	for (let i = 1; i <= 4; i++) {
+		let n = int(m[i]);
+		if (n > 255) return null;
+		push(octets, n);
+	}
+	let plen = m[5] != null ? int(m[6]) : 32;
+	if (plen < 0 || plen > 32) return null;
+	return { octets: octets, plen: plen };
+}
+
+function ipv4_cidr_covers(fake, target) {
+	let f = parse_ipv4_cidr(fake), t = parse_ipv4_cidr(target);
+	if (f == null || t == null) return false;
+	if (f.plen > t.plen) return false;
+	let bits = f.plen, i = 0;
+	while (bits > 0) {
+		let take = bits >= 8 ? 8 : bits;
+		let mask = (256 - (1 << (8 - take))) & 255;
+		if ((f.octets[i] & mask) != (t.octets[i] & mask)) return false;
+		i++;
+		bits -= take;
+	}
+	return true;
+}
+
+function extra_rule_keys(rule, allowed) {
+	for (let k in rule) if (index(allowed, k) == -1) return true;
+	return false;
+}
+
 if (length(ARGV) != 10) fail('invalid arguments', 2);
 let identity = match(ARGV[0], /^iifname "([a-zA-Z0-9_.:-]{1,15})" meta iif ([1-9][0-9]*)$/);
 if (!identity) fail('invalid LAN identity', 2);
@@ -30,6 +64,11 @@ if (!match(mode, /^(fake-ip|redir-host)(-tun|-mix)?$/) ||
 	!(fakeip_range == '0' || match(fakeip_range, /^[0-9]{1,3}(\.[0-9]{1,3}){3}(\/[0-9]{1,2})?$/)) ||
 	!(fakeip_range6 == '0' || fakeip_range6 == '' || match(fakeip_range6, /^[0-9a-fA-F:]+(\/[0-9]{1,3})?$/)))
 	fail('unsupported policy configuration', 2);
+let fake4 = null;
+if (fakeip_range != '0') {
+	fake4 = parse_ipv4_cidr(fakeip_range);
+	if (fake4 == null) fail('unsupported policy configuration', 2);
+}
 let tun = match(mode, /-tun$/) != null, mixed = match(mode, /-mix$/) != null;
 let mark4 = tun || mixed || udp == '1' || mode == 'fake-ip';
 let mark6 = v6 == '1' && (v6udp == '1' || v6mode != '1');
@@ -130,7 +169,7 @@ for (let item in data.fw4.nftables) {
 for (let name, want in expected) {
 	let base = chains[want.chain];
 	if (!base || base.hook != 'prerouting' || base.type != (want.chain == 'dstnat' ? 'nat' : 'filter'))
-		fail(`missing/wrong ${want.chain} hook`, 1);
+		fail(`missing/wrong ${want.chain} hook`, 2);
 	if (want.lan != 1 || want.lo != (want.chain == 'mangle_prerouting' ? 1 : 0))
 		fail(`missing/duplicate ${name} entry`, 1);
 	// Reject counter/RETURN-only remnants. This is not reachability proof.
@@ -210,26 +249,29 @@ function policy(family, needed, tunnel) {
 	let rules = filter(data[`rule${family}`], r => number(r.fwmark) == 354);
 	let exact = filter(rules, r => number(r.table) == 354 &&
 		(r.fwmask == null || number(r.fwmask) == 4294967295) &&
-		(!r.src || r.src == 'all') && !r.dst && !r.iif && !r.oif && !('not' in r));
+		(!r.src || r.src == 'all') && !r.dst && !r.iif && !r.oif && !('not' in r) &&
+		!extra_rule_keys(r, ['priority', 'src', 'fwmark', 'fwmask', 'table']));
 	// All modes: absent => repairable (1); malformed/ambiguous => not auto-repairable (2).
 	let what_rule = tunnel ? 'TUN' : 'proxy';
 	if (length(rules) == 0) fail(`missing IPv${family} ${what_rule} mark rule`, 1);
 	if (length(exact) != length(rules)) fail(`ambiguous IPv${family} ${what_rule} mark rule`, 2);
-	let preferred = filter(rules, r => preferred_priority(family, tunnel, r));
-	if (length(preferred) != length(rules)) fail(`IPv${family} ${what_rule} mark rule priority misplaced`, 1);
-	if (length(rules) != 1) {
+	if (length(rules) != 1 && (tunnel || length(rules) > 2)) {
 		if (tunnel) fail(`duplicate IPv${family} ${what_rule} mark rule`, 1);
-		if (length(rules) <= 2) fail(`duplicate IPv${family} ${what_rule} mark rule (repairable <=2)`, 1);
 		fail(`duplicate IPv${family} ${what_rule} mark rule`, 2);
 	}
+	let preferred = filter(rules, r => preferred_priority(family, tunnel, r));
+	if (length(preferred) != length(rules)) fail(`IPv${family} ${what_rule} mark rule priority misplaced`, 1);
+	if (length(rules) != 1) fail(`duplicate IPv${family} ${what_rule} mark rule (repairable <=2)`, 1);
 	let defaults = filter(data[`route${family}`], r => number(r.table) == 354 && r.dst == 'default');
 	let routes = filter(defaults, r =>
 		r.dev == (tunnel ? 'utun' : 'lo') && (tunnel ? !r.type || r.type == 'unicast' : r.type == 'local') &&
-		!r.gateway && !r.nexthops && index(r.flags || [], 'linkdown') == -1);
+		!r.gateway && !r.nexthops && index(r.flags || [], 'linkdown') == -1 &&
+		index(r.flags || [], 'dead') == -1);
 	if (tunnel) {
 		if (length(defaults) == 0) fail(`missing IPv${family} proxy route`, 1);
 		if (length(defaults) > 1) fail(`ambiguous IPv${family} proxy route`, 2);
 		if (index(defaults[0].flags || [], 'linkdown') != -1) fail(`ambiguous IPv${family} proxy route (linkdown)`, 2);
+		if (index(defaults[0].flags || [], 'dead') != -1) fail(`ambiguous IPv${family} proxy route (dead)`, 2);
 		if (length(routes) != 1) {
 			if (defaults[0].type && defaults[0].type != 'unicast') fail(`ambiguous IPv${family} proxy route`, 2);
 			fail(`wrong IPv${family} TUN proxy route (single; repairable by replace)`, 1);
@@ -242,18 +284,20 @@ function policy(family, needed, tunnel) {
 policy(4, mark4, tun || mixed);
 policy(6, mark6, v6mode == '2' || v6mode == '3');
 
-// IPv4 TUN helper restores PROXY_THROW_NETS. Missing throw routes are
-// repairable via reload manual; verify them (the B75 probe did not).
-if (mark4 && (tun || mixed) && fakeip_range != '0') {
-	let fake_prefix = null;
-	let fm = match(fakeip_range, /^([0-9]+)\.([0-9]+)\./);
-	if (fm) fake_prefix = `${int(fm[1])}.${int(fm[2])}`;
+// IPv4 proxy helper restores PROXY_THROW_NETS in both TUN and non-TUN
+// mark4 modes. Missing routes are repairable via reload manual; malformed
+// throw routes are not (status 2). A raw0 fake-ip range means the prefix is
+// unknown: require all throw entries rather than silently skipping them.
+if (mark4) {
 	let throws = filter(data.route4, r => number(r.table) == 354 && r.type == 'throw');
+	let throw_ok = r => !r.gateway && !r.nexthops && index(r.flags || [], 'linkdown') == -1 &&
+		index(r.flags || [], 'dead') == -1;
 	for (let cidr in PROXY_THROW_NETS) {
-		let cm = match(cidr, /^([0-9]+)\.([0-9]+)\./);
-		if (fake_prefix != null && cm && `${int(cm[1])}.${int(cm[2])}` == fake_prefix) continue;
-		if (length(filter(throws, r => r.dst == cidr)) == 0)
-			fail(`missing IPv4 TUN throw route ${cidr}`, 1);
+		if (fake4 != null && ipv4_cidr_covers(fakeip_range, cidr)) continue;
+		let matching = filter(throws, r => r.dst == cidr);
+		if (length(matching) == 0) fail(`missing IPv4 proxy throw route ${cidr}`, 1);
+		if (length(filter(matching, throw_ok)) != length(matching))
+			fail(`ambiguous IPv4 proxy throw route ${cidr}`, 2);
 	}
 }
 
@@ -268,7 +312,8 @@ if (v6 == '1' && (v6mode == '2' || v6mode == '3') && fake6_enabled &&
 	let f6 = filter(data.rule6, r => number(r.priority) == 1887);
 	if (length(f6) == 0) fail('missing IPv6 fake-ip6 rule', 1);
 	let good = filter(f6, r => number(r.table) == 354 && r.iif == 'lo' && canonical_ipv6(r.dst) == dst &&
-		(r.dstlen == null ? 128 : number(r.dstlen)) == plen && (!r.src || r.src == 'all') && !r.fwmark && !r.oif && !('not' in r));
+		(r.dstlen == null ? 128 : number(r.dstlen)) == plen && (!r.src || r.src == 'all') && !r.fwmark && !r.oif && !('not' in r) &&
+		!extra_rule_keys(r, ['priority', 'src', 'dst', 'dstlen', 'iif', 'table']));
 	if (length(good) != length(f6)) fail('ambiguous IPv6 fake-ip6 rule', 2);
 	if (length(f6) != 1) fail('duplicate IPv6 fake-ip6 rule', 1);
 }

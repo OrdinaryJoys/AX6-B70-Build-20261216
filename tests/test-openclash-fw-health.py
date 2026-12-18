@@ -2,6 +2,7 @@
 """Exercise the real ucode validator and shell watchdog, never a live router."""
 import copy
 import itertools
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -65,10 +66,14 @@ def fixture(mode='fake-ip', v6='1', v6mode='3', udp='1', v6udp='0',
             data[f'rule{family}'] = [{'priority': 1888 if tunnel else 32765, 'src': 'all', 'fwmark': '0x162', 'table': '354'}]
             data[f'route{family}'] = [{'dst': 'default', 'dev': 'utun'} if tunnel else {'dst': 'default', 'dev': 'lo', 'type': 'local'}]
             data[f'route{family}'][0]['table'] = 354
-    # B76: IPv4 TUN throw routes and conditional IPv6 fake-ip6 1887 rule.
-    if tun or mixed:
+    # B80/B-01+B-05: init adds throw routes for every mark4 mode (not TUN only)
+    # and skips a throw only when the fake-ip CIDR fully covers it.
+    if mark4 and fakeip_range != '0':
+        fake_net = ipaddress.ip_network(fakeip_range, strict=False)
         for cidr in ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
                      '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16'):
+            if ipaddress.ip_network(cidr).subnet_of(fake_net):
+                continue
             data['route4'].append({'type': 'throw', 'dst': cidr, 'table': 354})
     base_mode = 'fake-ip' if mode.startswith('fake-ip') else 'redir-host'
     fake6 = fakeip_range6 not in ('', '0')
@@ -188,7 +193,10 @@ class Validator(unittest.TestCase):
                 backend = next(item['rule'] for item in data['fw4']['nftables'] if item.get('rule', {}).get('chain') == 'openclash')
                 backend['expr'] = [] if mutation == 'no-backend' else [{'counter': {}}, {'return': None}]
             with self.subTest(mutation=mutation):
-                self.check(args, data, 1)
+                # B80/B-04: fw4 base-chain hook/type anomalies are not repairable
+                # by an OpenClash reload; classify them as status 2 to avoid a
+                # persistent ~6min reload loop.
+                self.check(args, data, 2 if mutation == 'wrong-hook' else 1)
 
     def test_policy_mutations(self):
         for family in (4, 6):
@@ -293,6 +301,105 @@ class Validator(unittest.TestCase):
     def test_single_wrong_tun_route_with_gateway_is_repairable(self):
         args, data = fixture('fake-ip-tun')
         data['route4'][0]['gateway'] = '192.0.2.1'
+        self.check(args, data, 1)
+
+
+    def test_non_tun_throw_required_for_mark4_modes(self):
+        for kwargs, required in (({'mode': 'fake-ip', 'udp': '1'}, True),
+                                 ({'mode': 'fake-ip', 'udp': '0'}, True),
+                                 ({'mode': 'redir-host', 'udp': '1'}, True),
+                                 ({'mode': 'redir-host', 'udp': '0'}, False),
+                                 ({'mode': 'fake-ip-mix'}, True),
+                                 ({'mode': 'fake-ip-tun'}, True)):
+            with self.subTest(**kwargs):
+                args, data = fixture(**kwargs)
+                self.check(args, data)
+                if required:
+                    data['route4'] = [r for r in data['route4'] if not
+                                      (r.get('type') == 'throw' and r.get('dst') == '10.0.0.0/8')]
+                    self.check(args, data, 1)
+
+    def test_fakeip_cidr_overlap_semantics(self):
+        # /16 does not cover 10/8: the 10/8 throw is still required.
+        args, data = fixture(fakeip_range='10.0.0.1/16')
+        self.check(args, data)
+        data['route4'] = [r for r in data['route4'] if not
+                          (r.get('type') == 'throw' and r.get('dst') == '10.0.0.0/8')]
+        self.check(args, data, 1)
+        # /8 covers 10/8 and the helper/fixture skip that throw.
+        args, data = fixture(fakeip_range='10.0.0.1/8')
+        self.check(args, data)
+        self.assertFalse(any(r.get('type') == 'throw' and r.get('dst') == '10.0.0.0/8'
+                             for r in data['route4']))
+
+    def test_invalid_ipv4_cidr_rejected(self):
+        args, data = fixture()
+        for value in ('999.999.999.999/16', '198.18.0.1/33', '198.18.0.1/abc', '198.18.0.1.2/16'):
+            changed = args[:]
+            changed[6] = value
+            self.check(changed, data, 2)
+
+    def test_raw0_requires_all_throws(self):
+        args, data = fixture()
+        args = args[:]
+        args[6] = '0'
+        self.check(args, data)
+        data['route4'] = [r for r in data['route4'] if not
+                          (r.get('type') == 'throw' and r.get('dst') == '10.0.0.0/8')]
+        self.check(args, data, 1)
+
+    def test_extra_rule_selectors_rejected(self):
+        args, data = fixture()
+        for key, value in (('ipproto', 'tcp'), ('sport', 443), ('dport', 443),
+                           ('tos', 16), ('uidrange', '0-0'), ('suppress_prefixlength', 0),
+                           ('realms', '1')):
+            with self.subTest(key=key):
+                changed = copy.deepcopy(data)
+                changed['rule4'][0][key] = value
+                self.check(args, changed, 2)
+        for key, value in (('ipproto', 'tcp'), ('sport', 443), ('tos', 16),
+                           ('uidrange', '0-0'), ('iifname', 'wan')):
+            with self.subTest(fake6_key=key):
+                changed = copy.deepcopy(data)
+                f6 = next(r for r in changed['rule6'] if r.get('priority') == 1887)
+                f6[key] = value
+                self.check(args, changed, 2)
+
+    def test_dead_flags_and_bad_throw_shape_rejected(self):
+        args, data = fixture()
+        changed = copy.deepcopy(data)
+        changed['route4'][0]['flags'] = ['dead']
+        self.check(args, changed, 2)
+        changed = copy.deepcopy(data)
+        changed['route6'][0]['flags'] = ['dead']
+        self.check(args, changed, 2)
+        for mutation in ({'flags': ['linkdown']}, {'gateway': '192.0.2.1'}, {'nexthops': [{'gateway': '192.0.2.1'}]}):
+            with self.subTest(throw=mutation):
+                changed = copy.deepcopy(data)
+                th = next(r for r in changed['route4'] if r.get('type') == 'throw')
+                th.update(mutation)
+                self.check(args, changed, 2)
+
+    def test_non_tun_ipv6_duplicate_and_priority(self):
+        args, data = fixture(v6mode='0', v6udp='1')
+        self.check(args, data)
+        rule = copy.deepcopy(data['rule6'][0])
+        data['rule6'] = [rule, copy.deepcopy(rule)]
+        self.check(args, data, 1)
+        data['rule6'].append(copy.deepcopy(rule))
+        self.check(args, data, 2)
+        data['rule6'] = [copy.deepcopy(rule), copy.deepcopy(rule)]
+        data['rule6'][0]['priority'] = 32767
+        self.check(args, data, 1)
+
+    def test_priority_before_duplicate_order(self):
+        args, data = fixture()
+        data['rule4'] = [copy.deepcopy(data['rule4'][0]) for _ in range(3)]
+        data['rule4'][0]['priority'] = 32767
+        self.check(args, data, 2)
+        args, data = fixture('fake-ip-tun')
+        data['rule4'] = [copy.deepcopy(data['rule4'][0]) for _ in range(3)]
+        data['rule4'][0]['priority'] = 32767
         self.check(args, data, 1)
 
 
@@ -435,6 +542,12 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
             data['route4'] = [r for r in data['route4'] if not
                               (r.get('type') == 'throw' and r.get('dst') == '10.0.0.0/8')]
         self._assert_auto_repaired('fake-ip-tun', drop_throw)
+
+    def test_missing_non_tun_throw_route_is_auto_repaired(self):
+        def drop_throw(data):
+            data['route4'] = [r for r in data['route4'] if not
+                              (r.get('type') == 'throw' and r.get('dst') == '10.0.0.0/8')]
+        self._assert_auto_repaired('fake-ip', drop_throw)
 
     def test_missing_fakeip6_rule_is_auto_repaired(self):
         def drop_1887(data):

@@ -626,6 +626,7 @@ jobs:
           python3 tests/test-openclash-proxy-scope.py "$openclash_init"
           sh tests/test-openclash-v6-tun-reload-fix.sh
           sh tests/test-openclash-tun-policy-helper.sh
+          sh tests/test-openclash-throw-cidr.sh
           sh tests/test-openclash-startup-reload-guards.sh
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$openclash_init"
           python3 .github/scripts/inject-openclash-startup-reload-guards.py check "$openclash_init"

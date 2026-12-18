@@ -161,6 +161,7 @@ jobs:
           sh tests/test-openclash-runtime-contract.sh
           sh tests/test-openclash-v6-tun-reload-fix.sh
           sh tests/test-openclash-tun-policy-helper.sh
+          sh tests/test-openclash-throw-cidr.sh
           sh tests/test-openclash-startup-reload-guards.sh
           sh tests/test-openclash-rom-core-guard.sh
           sh tests/test-openclash-keep-policy.sh

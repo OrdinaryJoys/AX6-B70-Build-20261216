@@ -1,0 +1,110 @@
+#!/bin/sh
+# B80/B-05: proxy throw overlap must use CIDR containment, not first-two-octets.
+# Applies the real v6 injector to an upstream-shaped init, then executes the
+# patched upstream proxy_throw_route_add and the shared coverage helper with a
+# mock ip. No real netfilter/ip state is touched.
+
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+INJECTOR="$ROOT/.github/scripts/inject-openclash-v6-tun-reload-fix.py"
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/openclash-throw-cidr.XXXXXX")
+cleanup_test() {
+	status=$?
+	trap - EXIT HUP INT TERM
+	rm -rf "$TMP"
+	exit "$status"
+}
+trap cleanup_test EXIT HUP INT TERM
+
+cat > "$TMP/init" <<'FIXTURE'
+#!/bin/sh
+PROXY_FWMARK=0x162
+PROXY_ROUTE_TABLE=0x162
+PROXY_THROW_NETS="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16"
+proxy_throw_route_add()
+{
+   local cidr fakeprefix
+   fakeprefix=$(echo "$1" | cut -d'/' -f1 | cut -d'.' -f1,2)
+   for cidr in $PROXY_THROW_NETS; do
+      [ "$(echo "$cidr" | cut -d'.' -f1,2)" = "$fakeprefix" ] && continue
+      ip route replace throw "$cidr" table "$PROXY_ROUTE_TABLE" 2>/dev/null
+   done
+}
+reload_service()
+{
+   get_config
+   if pidof clash >/dev/null && [ "$enable" == "1" ] && [ "$1" == "firewall" ]; then
+      ax6_proxy_apply_firewall || return $?
+   fi
+   if pidof clash >/dev/null && [ "$enable" == "1" ] && [ "$1" == "manual" ]; then
+      ax6_proxy_apply_firewall || return $?
+   fi
+}
+boot()
+{
+   :
+}
+FIXTURE
+
+python3 "$INJECTOR" apply "$TMP/init" >/dev/null
+python3 "$INJECTOR" check "$TMP/init" >/dev/null
+grep -Fq 'ax6_proxy_throw_covered "$1" "$cidr" && continue' "$TMP/init"
+if grep -Fq 'fakeprefix=$(echo "$1"' "$TMP/init"; then
+	echo "legacy first-two-octet throw coverage still present" >&2
+	exit 1
+fi
+
+run_throw() {
+	fake=$1; name=$2; LOG="$TMP/$name.log"; : > "$LOG"
+	(
+		ip() { printf '%s\n' "$*" >> "$LOG"; }
+		. "$TMP/init"
+		proxy_throw_route_add "$fake"
+	)
+}
+has() { grep -Fq -- "$2" "$TMP/$1.log"; }
+lacks() { ! grep -Fq -- "$2" "$TMP/$1.log"; }
+
+# Default fake-ip range: all seven throw routes are required.
+run_throw '198.18.0.1/16' default
+for cidr in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16; do
+	has default "route replace throw $cidr table 0x162"
+done
+
+# A /16 fake-ip range does NOT fully cover 10/8: the 10/8 throw must remain.
+run_throw '10.0.0.1/16' fake1016
+has fake1016 'route replace throw 10.0.0.0/8 table 0x162'
+has fake1016 'route replace throw 192.168.0.0/16 table 0x162'
+
+# A /8 fake-ip range fully covers 10/8: skip only that throw.
+run_throw '10.0.0.1/8' fake108
+lacks fake108 'route replace throw 10.0.0.0/8 table 0x162'
+has fake108 'route replace throw 0.0.0.0/8 table 0x162'
+has fake108 'route replace throw 192.168.0.0/16 table 0x162'
+
+# A /16 in 192.168/16 covers only that entry.
+run_throw '192.168.1.1/16' fake192
+lacks fake192 'route replace throw 192.168.0.0/16 table 0x162'
+has fake192 'route replace throw 10.0.0.0/8 table 0x162'
+
+# /0 fully covers every throw entry: no throw routes are added.
+run_throw '0.0.0.0/0' fakezero
+test ! -s "$TMP/fakezero.log"
+
+# Direct shared-helper boundary checks.
+cover_rc=0
+(
+	. "$TMP/init"
+	ax6_proxy_throw_covered '10.0.0.1/16' '10.0.0.0/8' && exit 1
+	ax6_proxy_throw_covered '10.0.0.1/8' '10.0.0.0/8' || exit 1
+	ax6_proxy_throw_covered '192.168.1.1/16' '192.168.0.0/16' || exit 1
+	ax6_proxy_throw_covered '192.168.1.1/24' '192.168.0.0/16' && exit 1
+	ax6_proxy_throw_covered '198.18.0.1/16' '10.0.0.0/8' && exit 1
+	ax6_proxy_throw_covered '0.0.0.0/0' '10.0.0.0/8' || exit 1
+	ax6_proxy_throw_covered 'bad' '10.0.0.0/8' && exit 1
+	exit 0
+) || cover_rc=$?
+test "$cover_rc" -eq 0
+
+echo 'test-openclash-throw-cidr: PASS'

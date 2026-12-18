@@ -112,10 +112,11 @@ ipv6_enable=1; ipv6_mode=3; enable_udp_proxy=1; enable_v6_udp_proxy=0
 fakeip_range=198.18.0.1/16; fakeip_range6='fdfe:dcba:9876::1/64'; fake_ip_range6_enable=1
 router_self_proxy=1; enable_redirect_dns=1
 ax6_publish_effective_state
-cat /tmp/ax6-openclash-effective.state
-rm -f /tmp/ax6-openclash-effective.state
+cat "$AX6_FW_EFFECTIVE_STATE"
 SH2
-state_out=$(sh "$TMP/state-run.sh" "$TMP/state.sh")
+grep -Fq 'AX6_FW_EFFECTIVE_STATE' "$TMP/state.sh"
+state_out=$(AX6_FW_EFFECTIVE_STATE="$TMP/effective.state" sh "$TMP/state-run.sh" "$TMP/state.sh")
+test -s "$TMP/effective.state"
 printf '%s
 ' "$state_out" | grep -Fxq 'en_mode=fake-ip-tun'
 printf '%s

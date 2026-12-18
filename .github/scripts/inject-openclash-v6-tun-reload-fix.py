@@ -25,6 +25,32 @@ HELPER = '''# AX6 TUN policy reassert v3 begin
 # Reassert TUN policy after every firewall/manual reload:
 #   IPv4 (when en_mode_tun is set): default dev utun + fwmark 1888 + throw routes
 #   IPv6 (ipv6_mode 2|3): default dev utun + fwmark 1888 + conditional fake-ip6 1887
+ax6_proxy_throw_covered()
+{
+   local f=$1 t=$2 flen tlen i rem mask foct toct
+   case "$f" in */*) flen=${f#*/}; f=${f%/*};; *) flen=32;; esac
+   case "$t" in */*) tlen=${t#*/}; t=${t%/*};; *) tlen=32;; esac
+   case "$flen" in ''|*[!0-9]*) return 1;; esac
+   case "$tlen" in ''|*[!0-9]*) return 1;; esac
+   [ "$flen" -le "$tlen" ] && [ "$flen" -ge 0 ] && [ "$flen" -le 32 ] || return 1
+   i=0
+   while [ "$i" -lt 4 ]; do
+      i=$((i + 1))
+      foct=$(printf '%s\n' "$f" | cut -d. -f"$i")
+      toct=$(printf '%s\n' "$t" | cut -d. -f"$i")
+      rem=$((flen - (i - 1) * 8))
+      [ "$rem" -gt 0 ] || break
+      if [ "$rem" -ge 8 ]; then
+         [ "$foct" = "$toct" ] || return 1
+      else
+         mask=$((256 - (1 << (8 - rem))))
+         [ $((foct & mask)) -eq $((toct & mask)) ] || return 1
+         break
+      fi
+   done
+   return 0
+}
+
 ax6_reload_reassert_tun_policy()
 {
    local need4=0 need6=0
@@ -52,11 +78,10 @@ ax6_reload_reassert_tun_policy()
          LOG_ERROR "AX6 TUN policy: IPv4 throw routes restore failed"
          return 1
       }
-      local ax6_throw_dump ax6_cidr ax6_fakeprefix ax6_missing_throw=0
+      local ax6_throw_dump ax6_cidr ax6_missing_throw=0
       ax6_throw_dump=$(ip route show table "$PROXY_ROUTE_TABLE" 2>/dev/null)
-      ax6_fakeprefix=$(echo "$fakeip_range" | cut -d/ -f1 | cut -d. -f1,2)
       for ax6_cidr in $PROXY_THROW_NETS; do
-         [ "$(echo "$ax6_cidr" | cut -d. -f1,2)" = "$ax6_fakeprefix" ] && continue
+         ax6_proxy_throw_covered "$fakeip_range" "$ax6_cidr" && continue
          printf '%s\n' "$ax6_throw_dump" | grep -Fq "throw $ax6_cidr" || ax6_missing_throw=1
       done
       [ "$ax6_missing_throw" = 0 ] || {
@@ -87,6 +112,26 @@ ax6_reload_reassert_tun_policy()
 # AX6 TUN policy reassert v3 end
 
 '''
+OLD_PROXY_THROW_ADD = '''proxy_throw_route_add()
+{
+   local cidr fakeprefix
+   fakeprefix=$(echo "$1" | cut -d'/' -f1 | cut -d'.' -f1,2)
+   for cidr in $PROXY_THROW_NETS; do
+      [ "$(echo "$cidr" | cut -d'.' -f1,2)" = "$fakeprefix" ] && continue
+      ip route replace throw "$cidr" table "$PROXY_ROUTE_TABLE" 2>/dev/null
+   done
+}
+'''
+NEW_PROXY_THROW_ADD = '''proxy_throw_route_add()
+{
+   local cidr
+   for cidr in $PROXY_THROW_NETS; do
+      ax6_proxy_throw_covered "$1" "$cidr" && continue
+      ip route replace throw "$cidr" table "$PROXY_ROUTE_TABLE" 2>/dev/null
+   done
+}
+'''
+
 RELOAD_HEADER = "reload_service()\n{\n"
 APPLY_LINE = "      ax6_proxy_apply_firewall || return $?\n"
 CALL_LINE = "      ax6_reload_reassert_tun_policy || return $?\n"
@@ -116,6 +161,10 @@ def check(text):
         die("inject-openclash-tun: helper body missing/drifted (exact-text check)")
     if text.count("ax6_reload_reassert_tun_policy()\n{") != 1:
         die("inject-openclash-tun: helper function missing/duplicated")
+    if text.count("ax6_proxy_throw_covered()\n{") != 1:
+        die("inject-openclash-tun: throw CIDR coverage helper missing/duplicated")
+    if text.count(NEW_PROXY_THROW_ADD) != 1 or text.count(OLD_PROXY_THROW_ADD):
+        die("inject-openclash-tun: upstream proxy_throw_route_add not patched exactly once")
     if OLD_HELPER in text or OLD_V2_MARKER in text:
         die("inject-openclash-tun: older helper (v1/v2) is present; refusing mixed helpers")
     start, body_start, end = reload_span(text)
@@ -137,6 +186,10 @@ def apply(text):
     if BEGIN in text:
         check(text)
         return text
+    if text.count(OLD_PROXY_THROW_ADD) == 1:
+        text = text.replace(OLD_PROXY_THROW_ADD, NEW_PROXY_THROW_ADD, 1)
+    elif text.count(NEW_PROXY_THROW_ADD) != 1:
+        die("inject-openclash-tun: upstream proxy_throw_route_add anchor missing/ambiguous")
     start, body_start, end = reload_span(text)
     body = text[body_start:end]
     if body.count(APPLY_LINE) != 2:

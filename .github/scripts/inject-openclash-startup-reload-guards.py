@@ -35,7 +35,7 @@ STATE_FN = """# AX6 effective state v1
 # YAML fake-ip ranges and the derived fake_ip_range6_enable); no credentials.
 ax6_publish_effective_state()
 {
-   local ax6_effective_state=/tmp/ax6-openclash-effective.state
+   local ax6_effective_state=${AX6_FW_EFFECTIVE_STATE:-/tmp/ax6-openclash-effective.state}
    local ax6_effective_tmp=\"${ax6_effective_state}.tmp.$$\"
    local ax6_raw_en_mode
    ax6_raw_en_mode=$(uci_get_config \"en_mode\")
