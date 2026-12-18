@@ -5,15 +5,22 @@ Fixes the A-01/E-01 window where fw4's 30s include timeout kills the include
 while a long reload wait still holds procd_lock/fd9.
 
 Design:
-- A dedicated apply mutex (fd 8) serializes all firewall mutation sections.
-- Long waits still happen in the existing background start / restore paths, but
-  those paths must not hold procd_lock (fd 1000) or the reload lock (fd 9).
-  - start_service: `( exec 1000>&-; check_core_status "start" ) &`
-  - reload_service restore: `( exec 9>&- 1000>&-; check_core_status ) &`
+- A dedicated apply mutex (fd 8, default 12s try budget) serializes all firewall
+  mutation sections.
+- Long waits must not hold procd_lock (fd 1000) or the reload lock (fd 9):
+  - start_service releases any inherited apply lock at entry; its background
+    child clears ax6_apply_lock_held and fds 8/1000:
+    `( ax6_apply_lock_held=0; exec 8>&- 1000>&-; check_core_status "start" ) &`
+  - reload_service restore stays synchronous but releases fds 9+1000 before
+    check_core_status (`exec 9>&- 1000>&-; check_core_status`).
+- stop_service writes a stop token; start_service/check_core_status record it;
+  start_fail sees a changed token and exits without persisting enable=0.
 - Only the short mutation sections acquire the apply lock:
   - TUN route/rule mutation block in check_core_status and the final
     change_dnsmasq/apply block;
   - reload_service firewall/manual/revert branches and stop_service revert.
+- check_core_status does revert_firewall once inside the apply lock before
+  rebuilding (TUN branch or final block, guarded by ax6_core_reverted).
 - check_core_status does revert_firewall once inside the apply lock before
   rebuilding (TUN branch or final block, guarded by ax6_core_reverted), so a
   background apply cannot duplicate rules left by a concurrent reload.

@@ -29,7 +29,7 @@
   * tests：**47** fw-health；新 test-openclash-apply-lock.sh（anchor/幂等/drift/真实flock/
     stop-token 行为）；runtime-contract pin ax6_apply_lock_acquire；diy/lint/build 接线。
   * 复审：B81-01 后 R3 发现 E3-01/E3-02/A3-01/A3-02 等 P2；B81-02 已修并待复核。
-  * 未做：D-01签名/门禁文案、D-02 mtd12决策、state generation、B2-02/B2-05/B-09、E2E。
+  * 未做：D-01签名/门禁文案、D-02 mtd12决策、state generation、B2-02/B2-05/B-09、E2E、config decisions。
 - B80（B80 team review 后的 P1/P3 修复）：
   * B-01+B-05+B-07：fw-check non-TUN IPv4 throw 校验；IPv4 CIDR 严格校验（octet≤255/plen≤32；bare=/32；raw0要求全部7条）；
     throw 重叠判断改 CIDR overlap（与上游注释/B79一致；修正首两段octet误判；B2-01）（上游 proxy_throw_route_add、v6 reassert helper、fw-check 三处同步；与上游注释/B79一致，修首两段octet误判）；

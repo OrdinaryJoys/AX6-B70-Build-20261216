@@ -114,10 +114,7 @@ if python3 "$INJ" check "$TMP/drift" >/dev/null 2>&1; then
 	exit 1
 fi
 
-# Real flock contention/timeout/release. Linux CI has flock; macOS may not.
-if ! command -v flock >/dev/null 2>&1; then
-	echo 'test-openclash-apply-lock: SKIP flock behavior (flock unavailable)'
-	# Stop-intent guard: differing token must skip uci enable=0 / stop; same token proceeds.
+# Stop-intent guard: differing token must skip uci enable=0 / stop; same token proceeds.
 TOK="$TMP/stop.token"
 : > "$TOK"
 cat > "$TMP/token-test.sh" <<'SH'
@@ -156,6 +153,10 @@ AX6_STOP_TOKEN_FILE="$TOK" sh -c '
 grep -Fq 'UCI -q set openclash.config.enable=0' "$TMP/tok-log2"
 grep -Fq 'STOP' "$TMP/tok-log2"
 
+
+# Real flock contention/timeout/release. Linux CI has flock; macOS may not.
+if ! command -v flock >/dev/null 2>&1; then
+	echo 'test-openclash-apply-lock: SKIP flock behavior (flock unavailable)'
 echo 'test-openclash-apply-lock: PASS'
 	exit 0
 fi
@@ -195,4 +196,4 @@ echo REENTRY_OK
 SH
 AX6_APPLY_LOCK_FILE="$LOCK" sh "$TMP/reentry.sh" "$TMP/helper.sh" | grep -Fq REENTRY_OK
 
-echo 'test-openclash-apply-lock: PASS'
+	echo 'test-openclash-apply-lock: PASS'
