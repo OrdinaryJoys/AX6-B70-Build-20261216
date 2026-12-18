@@ -67,12 +67,12 @@ def fixture(mode='fake-ip', v6='1', v6mode='3', udp='1', v6udp='0',
             data[f'route{family}'] = [{'dst': 'default', 'dev': 'utun'} if tunnel else {'dst': 'default', 'dev': 'lo', 'type': 'local'}]
             data[f'route{family}'][0]['table'] = 354
     # B80/B-01+B-05: init adds throw routes for every mark4 mode (not TUN only)
-    # and skips a throw only when the fake-ip CIDR fully covers it.
+    # and skips a throw whenever the fake-ip CIDR overlaps it (B2-01).
     if mark4 and fakeip_range != '0':
         fake_net = ipaddress.ip_network(fakeip_range, strict=False)
         for cidr in ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
                      '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16'):
-            if ipaddress.ip_network(cidr).subnet_of(fake_net):
+            if ipaddress.ip_network(cidr).overlaps(fake_net):
                 continue
             data['route4'].append({'type': 'throw', 'dst': cidr, 'table': 354})
     base_mode = 'fake-ip' if mode.startswith('fake-ip') else 'redir-host'
@@ -320,17 +320,21 @@ class Validator(unittest.TestCase):
                     self.check(args, data, 1)
 
     def test_fakeip_cidr_overlap_semantics(self):
-        # /16 does not cover 10/8: the 10/8 throw is still required.
-        args, data = fixture(fakeip_range='10.0.0.1/16')
+        # Any overlap with a throw CIDR skips that throw so the table-354
+        # default route (utun/tproxy) remains the longest match for fake IPs.
+        for fake, skipped in (('10.0.0.1/16', '10.0.0.0/8'),
+                              ('10.0.0.1/32', '10.0.0.0/8'),
+                              ('172.17.0.1/16', '172.16.0.0/12'),
+                              ('192.168.1.1/24', '192.168.0.0/16')):
+            with self.subTest(fake=fake):
+                args, data = fixture(fakeip_range=fake)
+                self.check(args, data)
+                self.assertFalse(any(r.get('type') == 'throw' and r.get('dst') == skipped
+                                     for r in data['route4']), (fake, skipped))
+        # A non-overlapping fake range keeps every throw.
+        args, data = fixture(fakeip_range='198.18.0.1/16')
         self.check(args, data)
-        data['route4'] = [r for r in data['route4'] if not
-                          (r.get('type') == 'throw' and r.get('dst') == '10.0.0.0/8')]
-        self.check(args, data, 1)
-        # /8 covers 10/8 and the helper/fixture skip that throw.
-        args, data = fixture(fakeip_range='10.0.0.1/8')
-        self.check(args, data)
-        self.assertFalse(any(r.get('type') == 'throw' and r.get('dst') == '10.0.0.0/8'
-                             for r in data['route4']))
+        self.assertEqual(len([r for r in data['route4'] if r.get('type') == 'throw']), 7)
 
     def test_invalid_ipv4_cidr_rejected(self):
         args, data = fixture()

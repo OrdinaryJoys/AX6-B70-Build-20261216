@@ -34,11 +34,10 @@ function parse_ipv4_cidr(value) {
 	return { octets: octets, plen: plen };
 }
 
-function ipv4_cidr_covers(fake, target) {
-	let f = parse_ipv4_cidr(fake), t = parse_ipv4_cidr(target);
+function ipv4_cidr_overlaps(a, b) {
+	let f = parse_ipv4_cidr(a), t = parse_ipv4_cidr(b);
 	if (f == null || t == null) return false;
-	if (f.plen > t.plen) return false;
-	let bits = f.plen, i = 0;
+	let bits = f.plen <= t.plen ? f.plen : t.plen, i = 0;
 	while (bits > 0) {
 		let take = bits >= 8 ? 8 : bits;
 		let mask = (256 - (1 << (8 - take))) & 255;
@@ -290,12 +289,14 @@ policy(6, mark6, v6mode == '2' || v6mode == '3');
 // mark4 modes. Missing routes are repairable via reload manual; malformed
 // throw routes are not (status 2). A raw0 fake-ip range means the prefix is
 // unknown: require all throw entries rather than silently skipping them.
+// Ranges that overlap the fake-ip prefix are skipped so fake-ip routing stays
+// intact (longest-prefix throw would otherwise beat the table-354 default).
 if (mark4) {
 	let throws = filter(data.route4, r => number(r.table) == 354 && r.type == 'throw');
 	let throw_ok = r => !r.gateway && !r.nexthops && index(r.flags || [], 'linkdown') == -1 &&
 		index(r.flags || [], 'dead') == -1;
 	for (let cidr in PROXY_THROW_NETS) {
-		if (fake4 != null && ipv4_cidr_covers(fakeip_range, cidr)) continue;
+		if (fake4 != null && ipv4_cidr_overlaps(fakeip_range, cidr)) continue;
 		let matching = filter(throws, r => r.dst == cidr);
 		if (length(matching) == 0) fail(`missing IPv4 proxy throw route ${cidr}`, 1);
 		if (length(filter(matching, throw_ok)) != length(matching))

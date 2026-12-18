@@ -25,16 +25,17 @@ HELPER = '''# AX6 TUN policy reassert v3 begin
 # Reassert TUN policy after every firewall/manual reload:
 #   IPv4 (when en_mode_tun is set): default dev utun + fwmark 1888 + throw routes
 #   IPv6 (ipv6_mode 2|3): default dev utun + fwmark 1888 + conditional fake-ip6 1887
-ax6_proxy_throw_covered()
+ax6_proxy_throw_overlap()
 {
-   local f=$1 t=$2 flen tlen i rem mask foct toct
+   local f=$1 t=$2 flen tlen plen i rem mask foct toct
    case "$f" in */*) flen=${f#*/}; f=${f%/*};; *) flen=32;; esac
    case "$t" in */*) tlen=${t#*/}; t=${t%/*};; *) tlen=32;; esac
    case "$flen" in ''|*[!0-9]*) return 1;; esac
    case "$tlen" in ''|*[!0-9]*) return 1;; esac
    while [ "${#flen}" -gt 1 ] && [ "${flen#0}" != "$flen" ]; do flen=${flen#0}; done
    while [ "${#tlen}" -gt 1 ] && [ "${tlen#0}" != "$tlen" ]; do tlen=${tlen#0}; done
-   [ "$flen" -le "$tlen" ] && [ "$flen" -ge 0 ] && [ "$flen" -le 32 ] || return 1
+   [ "$flen" -le 32 ] && [ "$tlen" -le 32 ] || return 1
+   if [ "$flen" -le "$tlen" ]; then plen=$flen; else plen=$tlen; fi
    i=0
    while [ "$i" -lt 4 ]; do
       i=$((i + 1))
@@ -44,7 +45,7 @@ ax6_proxy_throw_covered()
       case "$toct" in ''|*[!0-9]*) return 1;; esac
       while [ "${#foct}" -gt 1 ] && [ "${foct#0}" != "$foct" ]; do foct=${foct#0}; done
       while [ "${#toct}" -gt 1 ] && [ "${toct#0}" != "$toct" ]; do toct=${toct#0}; done
-      rem=$((flen - (i - 1) * 8))
+      rem=$((plen - (i - 1) * 8))
       [ "$rem" -gt 0 ] || break
       if [ "$rem" -ge 8 ]; then
          [ "$foct" = "$toct" ] || return 1
@@ -87,7 +88,7 @@ ax6_reload_reassert_tun_policy()
       local ax6_throw_dump ax6_cidr ax6_missing_throw=0
       ax6_throw_dump=$(ip route show table "$PROXY_ROUTE_TABLE" 2>/dev/null)
       for ax6_cidr in $PROXY_THROW_NETS; do
-         ax6_proxy_throw_covered "$fakeip_range" "$ax6_cidr" && continue
+         ax6_proxy_throw_overlap "$fakeip_range" "$ax6_cidr" && continue
          printf '%s\n' "$ax6_throw_dump" | grep -Fq "throw $ax6_cidr" || ax6_missing_throw=1
       done
       [ "$ax6_missing_throw" = 0 ] || {
@@ -132,7 +133,7 @@ NEW_PROXY_THROW_ADD = '''proxy_throw_route_add()
 {
    local cidr
    for cidr in $PROXY_THROW_NETS; do
-      ax6_proxy_throw_covered "$1" "$cidr" && continue
+      ax6_proxy_throw_overlap "$1" "$cidr" && continue
       ip route replace throw "$cidr" table "$PROXY_ROUTE_TABLE" 2>/dev/null
    done
 }
@@ -167,7 +168,7 @@ def check(text):
         die("inject-openclash-tun: helper body missing/drifted (exact-text check)")
     if text.count("ax6_reload_reassert_tun_policy()\n{") != 1:
         die("inject-openclash-tun: helper function missing/duplicated")
-    if text.count("ax6_proxy_throw_covered()\n{") != 1:
+    if text.count("ax6_proxy_throw_overlap()\n{") != 1:
         die("inject-openclash-tun: throw CIDR coverage helper missing/duplicated")
     if text.count(NEW_PROXY_THROW_ADD) != 1 or text.count(OLD_PROXY_THROW_ADD):
         die("inject-openclash-tun: upstream proxy_throw_route_add not patched exactly once")

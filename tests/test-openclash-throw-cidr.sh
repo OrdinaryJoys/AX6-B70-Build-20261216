@@ -49,7 +49,7 @@ FIXTURE
 
 python3 "$INJECTOR" apply "$TMP/init" >/dev/null
 python3 "$INJECTOR" check "$TMP/init" >/dev/null
-grep -Fq 'ax6_proxy_throw_covered "$1" "$cidr" && continue' "$TMP/init"
+grep -Fq 'ax6_proxy_throw_overlap "$1" "$cidr" && continue' "$TMP/init"
 if grep -Fq 'fakeprefix=$(echo "$1"' "$TMP/init"; then
 	echo "legacy first-two-octet throw coverage still present" >&2
 	exit 1
@@ -72,21 +72,29 @@ for cidr in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16
 	has default "route replace throw $cidr table 0x162"
 done
 
-# A /16 fake-ip range does NOT fully cover 10/8: the 10/8 throw must remain.
+# Any overlap with a throw CIDR skips that throw (fake-ip routing stays intact).
 run_throw '10.0.0.1/16' fake1016
-has fake1016 'route replace throw 10.0.0.0/8 table 0x162'
+lacks fake1016 'route replace throw 10.0.0.0/8 table 0x162'
 has fake1016 'route replace throw 192.168.0.0/16 table 0x162'
 
-# A /8 fake-ip range fully covers 10/8: skip only that throw.
 run_throw '10.0.0.1/8' fake108
 lacks fake108 'route replace throw 10.0.0.0/8 table 0x162'
 has fake108 'route replace throw 0.0.0.0/8 table 0x162'
 has fake108 'route replace throw 192.168.0.0/16 table 0x162'
 
-# A /16 in 192.168/16 covers only that entry.
+# 172.17/16 overlaps 172.16/12 even though the first two octets differ:
+# the old first-two-octet heuristic missed this. B2-01 fixed by overlap.
+run_throw '172.17.0.1/16' fake172
+lacks fake172 'route replace throw 172.16.0.0/12 table 0x162'
+has fake172 'route replace throw 10.0.0.0/8 table 0x162'
+
 run_throw '192.168.1.1/16' fake192
 lacks fake192 'route replace throw 192.168.0.0/16 table 0x162'
 has fake192 'route replace throw 10.0.0.0/8 table 0x162'
+
+run_throw '192.168.1.1/24' fake19224
+lacks fake19224 'route replace throw 192.168.0.0/16 table 0x162'
+has fake19224 'route replace throw 10.0.0.0/8 table 0x162'
 
 # /0 fully covers every throw entry: no throw routes are added.
 run_throw '0.0.0.0/0' fakezero
@@ -100,22 +108,24 @@ has fake108z 'route replace throw 0.0.0.0/8 table 0x162'
 run_throw '010.0.0.1/8' fake010
 lacks fake010 'route replace throw 10.0.0.0/8 table 0x162'
 run_throw '10.0.0.1/016' fake1016z
-has fake1016z 'route replace throw 10.0.0.0/8 table 0x162'
+lacks fake1016z 'route replace throw 10.0.0.0/8 table 0x162'
 
 # Direct shared-helper boundary checks.
 cover_rc=0
 (
 	. "$TMP/init"
-	ax6_proxy_throw_covered '10.0.0.1/16' '10.0.0.0/8' && exit 1
-	ax6_proxy_throw_covered '10.0.0.1/8' '10.0.0.0/8' || exit 1
-	ax6_proxy_throw_covered '192.168.1.1/16' '192.168.0.0/16' || exit 1
-	ax6_proxy_throw_covered '192.168.1.1/24' '192.168.0.0/16' && exit 1
-	ax6_proxy_throw_covered '198.18.0.1/16' '10.0.0.0/8' && exit 1
-	ax6_proxy_throw_covered '0.0.0.0/0' '10.0.0.0/8' || exit 1
-	ax6_proxy_throw_covered 'bad' '10.0.0.0/8' && exit 1
-	ax6_proxy_throw_covered '10.0.0.1/08' '10.0.0.0/8' || exit 1
-	ax6_proxy_throw_covered '010.0.0.1/8' '10.0.0.0/8' || exit 1
-	ax6_proxy_throw_covered '10.0.0.1/016' '10.0.0.0/8' && exit 1
+	ax6_proxy_throw_overlap '10.0.0.1/16' '10.0.0.0/8' || exit 1
+	ax6_proxy_throw_overlap '10.0.0.1/8' '10.0.0.0/8' || exit 1
+	ax6_proxy_throw_overlap '192.168.1.1/16' '192.168.0.0/16' || exit 1
+	ax6_proxy_throw_overlap '192.168.1.1/24' '192.168.0.0/16' || exit 1
+	ax6_proxy_throw_overlap '172.17.0.1/16' '172.16.0.0/12' || exit 1
+	ax6_proxy_throw_overlap '198.18.0.1/16' '10.0.0.0/8' && exit 1
+	ax6_proxy_throw_overlap '10.0.0.1/32' '10.0.1.0/24' && exit 1
+	ax6_proxy_throw_overlap '0.0.0.0/0' '10.0.0.0/8' || exit 1
+	ax6_proxy_throw_overlap 'bad' '10.0.0.0/8' && exit 1
+	ax6_proxy_throw_overlap '10.0.0.1/08' '10.0.0.0/8' || exit 1
+	ax6_proxy_throw_overlap '010.0.0.1/8' '10.0.0.0/8' || exit 1
+	ax6_proxy_throw_overlap '10.0.0.1/016' '10.0.0.0/8' || exit 1
 	exit 0
 ) || cover_rc=$?
 test "$cover_rc" -eq 0
