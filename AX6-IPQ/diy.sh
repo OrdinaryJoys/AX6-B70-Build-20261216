@@ -185,6 +185,17 @@ OPENCLASH_ACTUAL_VERSION=$(sed -n 's/^PKG_VERSION:=//p' \
   package/luci-app-openclash-source/luci-app-openclash/Makefile | head -1)
 mv package/luci-app-openclash-source/luci-app-openclash package/luci-app-openclash
 rm -rf package/luci-app-openclash-source
+mv package/luci-app-openclash-source/luci-app-openclash package/luci-app-openclash
+rm -rf package/luci-app-openclash-source
+# Genmini C2: the upstream OpenClash package itself also ships zashboard.
+# Remove it from the package root (the diy download loop was already removed).
+ZASHBOARD_DIR="package/luci-app-openclash/root/usr/share/openclash/ui/zashboard"
+rm -rf "$ZASHBOARD_DIR"
+if [ -e "$ZASHBOARD_DIR" ]; then
+  echo "[diy.sh] ERROR: upstream OpenClash zashboard directory could not be removed" >&2
+  exit 2
+fi
+echo "[diy.sh] Removed upstream OpenClash zashboard dashboard (C2)"
 "$REPO_ROOT/.github/scripts/enforce-openclash-keep-policy.sh" apply \
   package/luci-app-openclash/root/etc/uci-defaults/luci-openclash
 "$REPO_ROOT/.github/scripts/inject-openclash-zerotier-hook.sh" \
