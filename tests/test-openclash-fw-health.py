@@ -675,14 +675,36 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
         self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 3)
         # Changing the config fingerprint resets the counter and allows one new attempt.
         self.write('config', 'config openclash\n# changed\n')
+        self.write('uptime', '2204.00 900.00\n')
         self.run_watch(1)
         self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 4)
         # A successful repair clears the repair attempt state.
         (self.root / 'reload-fail').unlink()
         self.write('repaired', json.dumps(fixture()[1]))
-        self.write('uptime', '2204.00 900.00\n')
+        self.write('uptime', '2505.00 900.00\n')
         self.run_watch()
         self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 5)
+        self.assertFalse((self.root / 'state/repair-attempts').exists())
+        self.assertFalse((self.root / 'state/repair-fingerprint').exists())
+
+    def test_repair_attempt_fingerprint_change_resets_partial(self):
+        self.broken()
+        self.write('reload-fail', '')
+        self.run_watch(1)  # attempts=1, fp old
+        self.write('config', 'config openclash\n# changed\n')
+        self.write('uptime', '1301.00 900.00\n')
+        self.run_watch(1)  # fingerprint changed with attempts<MAX -> reset then attempt 1
+        self.assertEqual((self.root / 'state/repair-attempts').read_text().strip(), '1')
+        self.assertEqual(len((self.root / 'reloads').read_text().splitlines()), 2)
+
+    def test_repair_state_cleared_when_recheck_recovers(self):
+        self.broken()
+        self.write('reload-fail', '')
+        self.run_watch(1)  # attempts=1
+        self.write('repaired', json.dumps(fixture()[1]))
+        self.write('during-sleep', "(p/'snapshot').write_text((p/'repaired').read_text())")
+        self.write('uptime', '1301.00 900.00\n')
+        self.run_watch(0)  # post-sleep probe recovers
         self.assertFalse((self.root / 'state/repair-attempts').exists())
         self.assertFalse((self.root / 'state/repair-fingerprint').exists())
 

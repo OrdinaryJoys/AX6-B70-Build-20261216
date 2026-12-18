@@ -149,6 +149,19 @@ probe() {
 	return "$result"
 }
 
+clear_repair_files() {
+	rm -f "$STATE/repair-attempts" "$STATE/repair-fingerprint"
+}
+clear_repair_state() {
+	[ -d "$STATE" ] || return 0
+	if command -v flock >/dev/null 2>&1; then
+		exec 9>"$STATE/lock" 2>/dev/null || return 0
+		flock -n 9 || return 0
+	fi
+	clear_repair_files
+	return 0
+}
+
 case "${1:-}" in
 	--probe) [ "$#" = 1 ] || exit 64; probe; exit $? ;;
 	'') [ "$#" = 0 ] || exit 64 ;;
@@ -158,7 +171,7 @@ esac
 probe
 status=$?
 case "$status" in
-	0|3) rm -f "$STATE/repair-attempts" "$STATE/repair-fingerprint" 2>/dev/null; exit 0 ;;
+	0|3) clear_repair_state; exit 0 ;;
 	1) ;;
 	*) log "no safe automatic repair: $DIAGNOSTIC"; exit 2 ;;
 esac
@@ -175,24 +188,31 @@ last=0
 [ ! -r "$STATE/last-attempt" ] || read -r last < "$STATE/last-attempt"
 case "$last" in ''|*[!0-9]*) log 'invalid cooldown state; no automatic reload'; exit 2 ;; esac
 [ "$last" = 0 ] || [ "$((now - last))" -ge 300 ] || exit 0
+attempts=0
+[ ! -r "$STATE/repair-attempts" ] || read -r attempts < "$STATE/repair-attempts"
+case "$attempts" in ''|*[!0-9]*) log 'invalid repair-attempt state; no automatic reload'; exit 2 ;; esac
+fp=
+[ ! -r "$STATE/repair-fingerprint" ] || read -r fp < "$STATE/repair-fingerprint"
+if [ "$attempts" -ge "$MAX_REPAIR_ATTEMPTS" ] && [ "$fp" = "$OBSERVED" ]; then
+	log "auto repair stuck after $attempts failed attempts for same fingerprint; manual check required"
+	printf '%s\n' "$now" > "$STATE/last-attempt" || exit 2
+	exit 2
+fi
 sleep 30
 probe
 status=$?
-case "$status" in 0|3) exit 0 ;; 1) ;; *) log "no safe repair after recheck: $DIAGNOSTIC"; exit 2 ;; esac
+case "$status" in 0|3) clear_repair_files; exit 0 ;; 1) ;; *) log "no safe repair after recheck: $DIAGNOSTIC"; exit 2 ;; esac
 [ "$original" = "$OBSERVED" ] || { log 'configuration/LAN changed; defer repair'; exit 2; }
 contract || { log 'init contract changed before repair; no reload'; exit 2; }
 attempts=0
 [ ! -r "$STATE/repair-attempts" ] || read -r attempts < "$STATE/repair-attempts"
 case "$attempts" in ''|*[!0-9]*) log 'invalid repair-attempt state; no automatic reload'; exit 2 ;; esac
+fp=
+[ ! -r "$STATE/repair-fingerprint" ] || read -r fp < "$STATE/repair-fingerprint"
+if [ -n "$fp" ] && [ "$fp" != "$OBSERVED" ]; then attempts=0; fi
 if [ "$attempts" -ge "$MAX_REPAIR_ATTEMPTS" ]; then
-	fp=
-	[ ! -r "$STATE/repair-fingerprint" ] || read -r fp < "$STATE/repair-fingerprint"
-	if [ "$fp" = "$OBSERVED" ]; then
-		log "auto repair stuck after $attempts failed attempts for same fingerprint; manual check required"
-		exit 2
-	fi
-	rm -f "$STATE/repair-attempts" "$STATE/repair-fingerprint"
-	attempts=0
+	log "auto repair stuck after $attempts failed attempts for same fingerprint; manual check required"
+	exit 2
 fi
 attempts=$((attempts + 1))
 printf '%s\n' "$attempts" > "$STATE/repair-attempts" || exit 2
@@ -206,5 +226,5 @@ log 'owned ingress/policy routes still inconsistent; one manual reload'
 probe
 status=$?
 [ "$status" = 0 ] || { log "post-reload verification failed ($status): $DIAGNOSTIC"; exit 1; }
-rm -f "$STATE/repair-attempts" "$STATE/repair-fingerprint"
+clear_repair_files
 log 'owned ingress/policy routes verified after reload (not a full proxy test)'

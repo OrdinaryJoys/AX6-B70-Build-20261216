@@ -40,7 +40,7 @@ ax6_apply_lock_acquire()
    [ "${ax6_apply_lock_held:-0}" = "1" ] && return 0
    if command -v flock >/dev/null 2>&1; then
       local ax6_apply_lock_file=${AX6_APPLY_LOCK_FILE:-/var/lock/ax6-openclash-apply.lock}
-      local ax6_apply_lock_tries=${AX6_APPLY_LOCK_TRIES:-20}
+      local ax6_apply_lock_tries=${AX6_APPLY_LOCK_TRIES:-12}
       exec 8>>"$ax6_apply_lock_file" || return 1
       local ax6_apply_lock_try=0
       while ! flock -n 8; do
@@ -53,6 +53,14 @@ ax6_apply_lock_acquire()
       done
    fi
    ax6_apply_lock_held=1
+   return 0
+}
+ax6_apply_lock_release()
+{
+   [ "${ax6_apply_lock_held:-0}" = "1" ] || return 0
+   flock -u 8 2>/dev/null || true
+   exec 8>&- 2>/dev/null || true
+   ax6_apply_lock_held=0
    return 0
 }
 # AX6 apply serialization v1 end
@@ -111,7 +119,7 @@ STOP_LOCKED = '''      LOG_OUT "Step 2: Delete OpenClash Firewall Rules..."
 '''
 
 START = '      check_core_status "start" &\n'
-START_NEW = '      ( exec 1000>&-; check_core_status "start" ) &\n'
+START_NEW = '      ( ax6_apply_lock_held=0; exec 8>&- 1000>&-; check_core_status "start" ) &\n'
 
 RESTORE = '''   if pidof clash >/dev/null && [ "$enable" == "1" ] && [ "$1" == "restore" ]; then
       do_run_mode
@@ -119,12 +127,59 @@ RESTORE = '''   if pidof clash >/dev/null && [ "$enable" == "1" ] && [ "$1" == "
       check_core_status
    fi
 '''
+START_SERVICE_HEAD = '''start_service()
+{
+   enable=$(uci_get_config "enable")
+'''
+START_SERVICE_LOCKED = '''start_service()
+{
+   ax6_check_stop_token=$(cat ${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token} 2>/dev/null)
+   ax6_apply_lock_release
+   enable=$(uci_get_config "enable")
+'''
+
+START_FAIL = '''start_fail()
+{
+   uci -q set openclash.config.enable=0
+   uci -q commit openclash
+   stop
+   exit 0
+}
+'''
+START_FAIL_NEW = '''start_fail()
+{
+   # AX6 stop-intent guard: a concurrent stop while the long start/restore
+   # wait is running may kill the core. Never persist enable=0 in that case.
+   ax6_now_stop_token=
+   [ ! -r ${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token} ] || read -r ax6_now_stop_token < ${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token}
+   if [ "$ax6_now_stop_token" != "${ax6_check_stop_token:-}" ]; then
+      LOG_WARN "stop requested during core check; exit without disabling OpenClash"
+      exit 0
+   fi
+   uci -q set openclash.config.enable=0
+   uci -q commit openclash
+   stop
+   exit 0
+}
+'''
+STOP_HEAD = '''stop_service()
+{
+   get_config
+'''
+STOP_HEAD_NEW = '''stop_service()
+{
+   printf '%s %s\\n' "$(date +%s)" "$$" > ${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token} 2>/dev/null
+   get_config
+'''
+
 RESTORE_NEW = '''   if pidof clash >/dev/null && [ "$enable" == "1" ] && [ "$1" == "restore" ]; then
       do_run_mode
       # AX6 apply serialization v1: restore may wait for core/TUN for minutes.
       # Release procd_lock (fd 1000) and reload lock (fd 9) before the long
-      # wait; mutation sections take the shared apply mutex.
-      ( exec 9>&- 1000>&-; check_core_status ) &
+      # wait, but keep the caller's synchronous ordering. Mutation sections
+      # take the shared apply mutex.
+      exec 9>&- 1000>&-
+      check_core_status
    fi
 '''
 
@@ -156,8 +211,16 @@ def check(text):
     if text.count(START_NEW) != 1:
         die("inject-apply-lock: background start reload release missing/duplicated")
     if text.count(RESTORE_NEW) != 1:
-        die("inject-apply-lock: detached restore branch missing/duplicated")
-    for old in (FW, MAN, REV, STOP, START, RESTORE):
+        die("inject-apply-lock: synchronous restore branch missing/duplicated")
+    if text.count("ax6_apply_lock_release()") != 1 or text.count("   ax6_apply_lock_release\n") != 1:
+        die("inject-apply-lock: start_service apply lock release missing/duplicated")
+    if text.count(START_SERVICE_LOCKED) != 1:
+        die("inject-apply-lock: start_service header release block missing/duplicated")
+    if text.count(START_FAIL_NEW) != 1 or text.count(STOP_HEAD_NEW) != 1:
+        die("inject-apply-lock: stop-intent guard missing/duplicated")
+    if text.count('${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token}') < 5:
+        die("inject-apply-lock: stop token references missing")
+    for old in (FW, MAN, REV, STOP, START, RESTORE, START_FAIL, STOP_HEAD):
         if text.count(old):
             die("inject-apply-lock: unpatched anchor still present")
     return 0
@@ -167,10 +230,11 @@ def apply(text):
     if BEGIN in text:
         check(text)
         return text
-    for old in (HEAD, TUN, FINAL, FW, MAN, REV, STOP, START, RESTORE):
+    for old in (HEAD, TUN, FINAL, FW, MAN, REV, STOP, START, RESTORE, START_SERVICE_HEAD, START_FAIL, STOP_HEAD):
         if text.count(old) != 1:
             die("inject-apply-lock: anchor missing/ambiguous (%r)" % old.splitlines()[0])
-    out = text.replace(HEAD, HELPER + HEAD.replace('   TUN_WAIT=0\n', '   TUN_WAIT=0\n   ax6_core_reverted=0\n'), 1)
+    head_new = HELPER + HEAD.replace('   TUN_WAIT=0\n', '   TUN_WAIT=0\n   ax6_core_reverted=0\n   [ "${ax6_check_stop_token+x}" = x ] || ax6_check_stop_token=$(cat ${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token} 2>/dev/null)\n')
+    out = text.replace(HEAD, head_new, 1)
     out = out.replace(TUN, TUN_LOCKED, 1)
     out = out.replace(FINAL, FINAL_LOCKED, 1)
     out = out.replace(FW, FW_LOCKED, 1)
@@ -179,6 +243,9 @@ def apply(text):
     out = out.replace(STOP, STOP_LOCKED, 1)
     out = out.replace(START, START_NEW, 1)
     out = out.replace(RESTORE, RESTORE_NEW, 1)
+    out = out.replace(START_SERVICE_HEAD, START_SERVICE_LOCKED, 1)
+    out = out.replace(START_FAIL, START_FAIL_NEW, 1)
+    out = out.replace(STOP_HEAD, STOP_HEAD_NEW, 1)
     check(out)
     return out
 

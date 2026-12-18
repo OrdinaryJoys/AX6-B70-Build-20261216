@@ -14,15 +14,21 @@
 
 ### 变更
 
-- B81（P2 A-01/E-01 apply serialization + P3 B-04 cap/A-04）：
-  * 新 injector `inject-openclash-apply-serialization.py`：fd8 apply mutex（20s）；
-    start 后台 `exec 1000>&-`；restore 子壳 `exec 9>&- 1000>&-` 异步化；
+- B81（P2 A-01/E-01 apply serialization + P3 B-04 cap/A-04；含 B81-02 E3/A3/B3 修正）：
+  * 新 injector `inject-openclash-apply-serialization.py`：fd8 apply mutex（12s）；
+    start 后台 `ax6_apply_lock_held=0; exec 8>&- 1000>&-`；start_service 起始
+    `ax6_apply_lock_release` + stop token 记录；
+    restore **同步**：`exec 9>&- 1000>&-` 后 check_core_status（释放 procd/fd9，不改顺序）；
     check_core_status revert-before-apply（ax6_core_reverted；TUN/final）；
     reload firewall/manual/revert 与 stop_service revert 取 apply lock；
-  * fw-health repair cap：同指纹最多3次失败→stuck exit2、成功/指纹变化清除；
+  * stop-intent token：stop_service 写 token，check_core_status 记录；start_fail 见 token
+    变化仅 exit0，不 `enable=0`（修 start/restore 并发 stop 竞态）；
+  * fw-health repair cap：同指纹最多3次失败→stuck exit2；任意 attempts 指纹变化即重置；
+    stuck 检查在 cooldown 后/sleep 前并写 last-attempt；顶层成功 lock-safe 清状态；
   * A-04 timeout 文案 ~120s；
-  * tests：45 fw-health；新 test-openclash-apply-lock.sh（结构/幂等/drift/真实flock）；
-    runtime-contract pin ax6_apply_lock_acquire；diy/lint/build 接线；CHANGELOG。
+  * tests：**47** fw-health；新 test-openclash-apply-lock.sh（anchor/幂等/drift/真实flock/
+    stop-token 行为）；runtime-contract pin ax6_apply_lock_acquire；diy/lint/build 接线。
+  * 复审：B81-01 后 R3 发现 E3-01/E3-02/A3-01/A3-02 等 P2；B81-02 已修并待复核。
   * 未做：D-01签名/门禁文案、D-02 mtd12决策、state generation、B2-02/B2-05/B-09、E2E。
 - B80（B80 team review 后的 P1/P3 修复）：
   * B-01+B-05+B-07：fw-check non-TUN IPv4 throw 校验；IPv4 CIDR 严格校验（octet≤255/plen≤32；bare=/32；raw0要求全部7条）；

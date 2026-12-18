@@ -18,6 +18,13 @@ trap cleanup_test EXIT HUP INT TERM
 
 cat > "$TMP/init" <<'FIXTURE'
 #!/bin/sh
+start_fail()
+{
+   uci -q set openclash.config.enable=0
+   uci -q commit openclash
+   stop
+   exit 0
+}
 check_core_status()
 {
    TUN_WAIT=0
@@ -35,10 +42,12 @@ check_core_status()
 }
 start_service()
 {
+   enable=$(uci_get_config "enable")
       check_core_status "start" &
 }
 stop_service()
 {
+   get_config
    {
       LOG_OUT "Step 2: Delete OpenClash Firewall Rules..."
       revert_firewall
@@ -74,8 +83,18 @@ sh -n "$TMP/target"
 # Structurally required transformations.
 grep -Fq 'ax6_apply_lock_acquire()' "$TMP/target"
 test "$(grep -Fc 'ax6_apply_lock_acquire || return' "$TMP/target")" -ge 6
-grep -Fq '( exec 1000>&-; check_core_status "start" ) &' "$TMP/target"
-grep -Fq '( exec 9>&- 1000>&-; check_core_status ) &' "$TMP/target"
+grep -Fq '( ax6_apply_lock_held=0; exec 8>&- 1000>&-; check_core_status "start" ) &' "$TMP/target"
+grep -Fq '      exec 9>&- 1000>&-' "$TMP/target"
+grep -Fq '   ax6_apply_lock_release' "$TMP/target"
+grep -Fq 'stop requested during core check' "$TMP/target"
+grep -Fq 'ax6_now_stop_token' "$TMP/target"
+grep -Fq 'AX6_STOP_TOKEN_FILE' "$TMP/target"
+test "$(grep -Fc 'ax6_apply_lock_release()' "$TMP/target")" -eq 1
+grep -Fq '   ax6_apply_lock_release' "$TMP/target"
+grep -Fq 'stop requested during core check' "$TMP/target"
+grep -Fq 'ax6_now_stop_token' "$TMP/target"
+grep -Fq 'AX6_STOP_TOKEN_FILE' "$TMP/target"
+! grep -Fq '( exec 9>&- 1000>&-; check_core_status ) &' "$TMP/target"
 grep -Fq '   ax6_core_reverted=0' "$TMP/target"
 grep -Fq '         ax6_core_reverted=1' "$TMP/target"
 grep -Fq '[ "${ax6_core_reverted:-0}" = "1" ] || revert_firewall' "$TMP/target"
@@ -98,7 +117,46 @@ fi
 # Real flock contention/timeout/release. Linux CI has flock; macOS may not.
 if ! command -v flock >/dev/null 2>&1; then
 	echo 'test-openclash-apply-lock: SKIP flock behavior (flock unavailable)'
-	echo 'test-openclash-apply-lock: PASS'
+	# Stop-intent guard: differing token must skip uci enable=0 / stop; same token proceeds.
+TOK="$TMP/stop.token"
+: > "$TOK"
+cat > "$TMP/token-test.sh" <<'SH'
+#!/bin/sh
+LOG_WARN() { printf 'WARN %s\n' "$*"; }
+. "$1"
+log=$2
+uci() { printf 'UCI %s\n' "$*" >> "$log"; }
+stop() { printf 'STOP\n' >> "$log"; }
+start_fail
+printf 'REACHED\n'
+SH
+printf 'old-token\n' > "$TOK"
+AX6_STOP_TOKEN_FILE="$TOK" sh -c '
+  LOG_WARN() { :; }
+  . "$0"
+  ax6_check_stop_token=old-token
+  logfile=$2
+  printf "new-token\n" > "$1"
+  uci() { echo "UCI $*" >> "$logfile"; }
+  stop() { echo STOP >> "$logfile"; }
+  start_fail
+' "$TMP/target" "$TOK" "$TMP/tok-log" > "$TMP/tok-out" 2>&1 || true
+! grep -Fq UCI "$TMP/tok-log" 2>/dev/null
+! grep -Fq STOP "$TMP/tok-log" 2>/dev/null
+printf 'same-token\n' > "$TOK"
+AX6_STOP_TOKEN_FILE="$TOK" sh -c '
+  LOG_WARN() { :; }
+  . "$0"
+  ax6_check_stop_token=same-token
+  logfile=$2
+  uci() { echo "UCI $*" >> "$logfile"; }
+  stop() { echo STOP >> "$logfile"; }
+  start_fail
+' "$TMP/target" "$TOK" "$TMP/tok-log2" > /dev/null 2>&1 || true
+grep -Fq 'UCI -q set openclash.config.enable=0' "$TMP/tok-log2"
+grep -Fq 'STOP' "$TMP/tok-log2"
+
+echo 'test-openclash-apply-lock: PASS'
 	exit 0
 fi
 sed -n '/^# AX6 apply serialization v1 begin$/,/^# AX6 apply serialization v1 end$/p' "$TMP/target" > "$TMP/helper.sh"
