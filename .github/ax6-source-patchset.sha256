@@ -15,7 +15,7 @@ dad4b748dadec8b8cbc250f3cd77430aff67a96b5a498ea840428ce285527876  docs/AX6_RPCD_
 808e1bbb9d5debf2a2e20ba0da7a8d3314952160513e6bb9873bb532f334b788  docs/AX6_RPCD_STORAGE_PATHS_2026-10-20.md
 0652fde364a2a20a2d71675f3083f647a53477bed621dd4726d292b79b2b9d3a  package/base-files/files/etc/config/ax6_led
 665213c1a1bee1fbe8325731f234eddef871a2171dc38fd551cee00b859786a4  package/base-files/files/etc/init.d/ax6-led-schedule
-6482605f8233d24d42eef07fbe6316df7dc0016fee2322d104516dfe72e62013  package/base-files/files/etc/rc.common
+0561a248432bfd02f8a120dcc676fbba5c082794fd38b46aaaee77792d53da0f  package/base-files/files/etc/rc.common
 cd2f7ae9d7c0cc5f5ec8cbc1797dd3f0914651e2882e9949645727c594d4bf05  package/base-files/files/etc/rc.local
 e2a377864db349cafa06b032d2dd5315ca2e81900532dc323d2fe0a34a2068c7  package/base-files/files/etc/uci-defaults/99-ax6-led-schedule
 ca682ebf740976a1dd4062e66eb85676d0b96bb07d613fbc9c1154d96efe93f6  package/base-files/files/etc/uci-defaults/999_ax6-w0-defaults
@@ -791,7 +791,7 @@ bf93b344a8404469c0af6c6f5e0e93761fac5cd648c413c69a06b33c5e2405b5  tests/test-qca
 6bf27534cf93119cb284bce1259cfe583dffbdf165e4a3b95997f588ef256575  tests/test-qca-nss-pbuf-start.py
 94cd3d9e1ee2180182209066e162ccbbae4d8bc930c829f77ebe494e0427ee47  tests/test-qcom-hwspinlock-regmap-boundary.sh
 bf5a9bc9f7b46e6d34d13fd347bb87594845cfeb796a6469826cba54d460cb8d  tests/test-qcom-mib-width.py
-f623ceec4bb0aee68f5c6d9bc1c883a9cdbfc0d37c481bf9308dcd4ee4196198  tests/test-rc-common-procd-cgroup.sh
+8794f0ba150d908767ef4244bf5689824e0d24b127f849d35d3b9e19b5f2fa13  tests/test-rc-common-procd-cgroup.sh
 c0bc5849c71257ac0097ae8e39daf784f4ed4c40eaaac1bfdedbf4142d090f52  tests/test-rpcd-journal-publication.py
 b6fcda02328453dc4a6b88172b6ba999bc3c4d197b49f99031147a54234b1471  tests/test-rpcd-journal-recovery.py
 3351ed07d59817dcea0f3493e201bc0f8c93214bc8012b2e08bdd607891418d3  tests/test-rpcd-storage-paths.py

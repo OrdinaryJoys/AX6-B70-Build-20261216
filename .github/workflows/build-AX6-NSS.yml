@@ -633,6 +633,7 @@ jobs:
           sh tests/test-openclash-state-generation.sh
           sh tests/test-openclash-owned-1887-cleanup.sh
           sh tests/test-openclash-rt09-rt13-fixes.sh
+          sh tests/test-openclash-custom-firewall-rules.sh
           sh tests/test-ax6-net-apply-lock.sh
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$openclash_init"
           python3 .github/scripts/inject-openclash-startup-reload-guards.py check "$openclash_init"
@@ -1569,6 +1570,7 @@ jobs:
             'etc/openclash/custom/openclash_custom_rules\.list' \
             'etc/openclash/custom/openclash_custom_rules_2\.list' \
             'etc/openclash/custom/openclash_custom_sniffer\.yaml' \
+            'etc/uci-defaults/96-ax6-openclash-custom-fw-rt06' \
             'etc/uci-defaults/98-ax6-cronlog-defaults' \
             'sbin/nss-check' \
             'usr/libexec/ax6-nss-pbuf-classify' \

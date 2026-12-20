@@ -167,6 +167,7 @@ jobs:
           sh tests/test-openclash-state-generation.sh
           sh tests/test-openclash-owned-1887-cleanup.sh
           sh tests/test-openclash-rt09-rt13-fixes.sh
+          sh tests/test-openclash-custom-firewall-rules.sh
           sh tests/test-ax6-net-apply-lock.sh
           sh tests/test-openclash-rom-core-guard.sh
           sh tests/test-openclash-keep-policy.sh

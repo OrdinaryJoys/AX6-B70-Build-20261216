@@ -1,0 +1,29 @@
+#!/bin/sh
+# AX6 B83-H02 (FW-P1-2): Reconcile legacy/v1 OpenClash custom firewall rules
+# on keep-config sysupgrade. Runs BEFORE /etc/uci-defaults/luci-openclash
+# ('96-' < 'luci-') so OpenClash's backup copy also receives RT-06 v2.
+set -eu
+
+CUSTOM="${AX6_CUSTOM_FW_PATH:-/etc/openclash/custom/openclash_custom_firewall_rules.sh}"
+ROM_CUSTOM="${AX6_ROM_CUSTOM_FW_PATH:-/rom/etc/openclash/custom/openclash_custom_firewall_rules.sh}"
+MARKER_V2="# AX6 RT-06 custom firewall hardening v2"
+
+[ -f "$ROM_CUSTOM" ] || exit 0
+[ -f "$CUSTOM" ] || exit 0
+
+# Already at RT-06 v2+ -> leave untouched (avoid unnecessary overlay copy-up).
+if grep -Fq "$MARKER_V2" "$CUSTOM" 2>/dev/null; then
+	exit 0
+fi
+
+# Only auto-upgrade known AX6 legacy pre-RT-06 or broken RT-06 v1 files;
+# never overwrite unrelated user-authored custom firewall scripts.
+if grep -Fq "# AX6 RT-06 custom firewall hardening v1" "$CUSTOM" 2>/dev/null ||
+	grep -Eq 'AX6_CUSTOM_DSTNAT_BYPASS|AX6_ZT_LAN_CLIENT_UDP_BYPASS|AX6_ZT_LAN_UDP_SPORT_BYPASS' "$CUSTOM" 2>/dev/null; then
+	cp -p "$CUSTOM" "${CUSTOM}.pre-rt06-v2.bak" 2>/dev/null || true
+	cp -f "$ROM_CUSTOM" "$CUSTOM"
+	chmod 0755 "$CUSTOM"
+	logger -t ax6-rt06-migrate "Migrated AX6 custom firewall rules to RT-06 v2 (backup: ${CUSTOM}.pre-rt06-v2.bak)" 2>/dev/null || true
+fi
+
+exit 0
