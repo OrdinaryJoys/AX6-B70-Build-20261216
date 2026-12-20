@@ -359,6 +359,8 @@ jobs:
             'etc/modprobe\.d/nss-no-flow\.conf' \
             'etc/uci-defaults/95-ax6-zram-defaults' \
             'etc/uci-defaults/96-ax6-nss-monitor' \
+            'etc/openclash/custom/openclash_custom_firewall_rules\.sh' \
+            'etc/uci-defaults/96-ax6-openclash-custom-fw-rt06' \
             'etc/uci-defaults/98-nss-tune' \
             'etc/uci-defaults/15_smp_affinity\.sh' \
             'etc/sysctl\.d/99-ax6-tune\.conf' \

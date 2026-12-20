@@ -1,29 +1,75 @@
 #!/bin/sh
-# AX6 B83-H02 (FW-P1-2): Reconcile legacy/v1 OpenClash custom firewall rules
-# on keep-config sysupgrade. Runs BEFORE /etc/uci-defaults/luci-openclash
+# AX6 B83-H02b (FW-P1-2 hardening): Reconcile legacy/v1 OpenClash custom firewall
+# rules on keep-config sysupgrade. Runs BEFORE /etc/uci-defaults/luci-openclash
 # ('96-' < 'luci-') so OpenClash's backup copy also receives RT-06 v2.
+# Fail-closed: never overwrite unless a unique backup is created and verified.
 set -eu
 
 CUSTOM="${AX6_CUSTOM_FW_PATH:-/etc/openclash/custom/openclash_custom_firewall_rules.sh}"
 ROM_CUSTOM="${AX6_ROM_CUSTOM_FW_PATH:-/rom/etc/openclash/custom/openclash_custom_firewall_rules.sh}"
 MARKER_V2="# AX6 RT-06 custom firewall hardening v2"
+MARKER_V1="# AX6 RT-06 custom firewall hardening v1"
+# Known unmodified AX6 inputs: B65 legacy (3980 B) and B83-H01 RT-06 v1 (5440 B).
+LEGACY_B65_SHA="70adeb3b6ee1129782fa446aded318c8ac54c6cd049ee3b4a70773d492c95239"
+LEGACY_H01_SHA="a293f93791de99bea7814cebc04294ab05611cde881780bd7620a06853087905"
+log() { logger -t ax6-rt06-migrate "$*" 2>/dev/null || true; }
 
 [ -f "$ROM_CUSTOM" ] || exit 0
 [ -f "$CUSTOM" ] || exit 0
 
-# Already at RT-06 v2+ -> leave untouched (avoid unnecessary overlay copy-up).
+# Refuse to migrate unless the ROM source is really RT-06 v2.
+if ! grep -Fq "$MARKER_V2" "$ROM_CUSTOM" 2>/dev/null; then
+	log "ROM custom firewall script is not RT-06 v2; refusing migration"
+	exit 0
+fi
+# Already v2+ -> leave untouched (avoid unnecessary overlay copy-up).
 if grep -Fq "$MARKER_V2" "$CUSTOM" 2>/dev/null; then
 	exit 0
 fi
 
-# Only auto-upgrade known AX6 legacy pre-RT-06 or broken RT-06 v1 files;
-# never overwrite unrelated user-authored custom firewall scripts.
-if grep -Fq "# AX6 RT-06 custom firewall hardening v1" "$CUSTOM" 2>/dev/null ||
-	grep -Eq 'AX6_CUSTOM_DSTNAT_BYPASS|AX6_ZT_LAN_CLIENT_UDP_BYPASS|AX6_ZT_LAN_UDP_SPORT_BYPASS' "$CUSTOM" 2>/dev/null; then
-	cp -p "$CUSTOM" "${CUSTOM}.pre-rt06-v2.bak" 2>/dev/null || true
-	cp -f "$ROM_CUSTOM" "$CUSTOM"
-	chmod 0755 "$CUSTOM"
-	logger -t ax6-rt06-migrate "Migrated AX6 custom firewall rules to RT-06 v2 (backup: ${CUSTOM}.pre-rt06-v2.bak)" 2>/dev/null || true
+# Only migrate explicit v1 marker or known unmodified AX6 legacy hashes;
+# unknown/user-authored scripts are left untouched.
+legacy=0
+if grep -Fq "$MARKER_V1" "$CUSTOM" 2>/dev/null; then
+	legacy=1
+fi
+cur_sha=$( (sha256sum "$CUSTOM" 2>/dev/null || shasum -a 256 "$CUSTOM" 2>/dev/null) | awk '{print $1}' | head -n 1 || true )
+case "$cur_sha" in
+	"$LEGACY_B65_SHA"|"$LEGACY_H01_SHA") legacy=1 ;;
+esac
+if [ "$legacy" -ne 1 ]; then
+	log "unknown custom firewall script (not RT-06 v1 / known legacy); leaving untouched"
+	exit 0
 fi
 
+# Never overwrite an existing backup: use a PID-suffixed name if needed.
+bak="${CUSTOM}.pre-rt06-v2.bak"
+if [ -e "$bak" ]; then
+	bak="${bak}.$$"
+	if [ -e "$bak" ]; then
+		log "backup path already exists: $bak; refusing migration"
+		exit 1
+	fi
+fi
+if ! cp -p "$CUSTOM" "$bak"; then
+	log "backup failed ($bak); refusing migration"
+	exit 1
+fi
+if ! cmp -s "$CUSTOM" "$bak"; then
+	log "backup verification failed ($bak); refusing migration"
+	exit 1
+fi
+if ! cp -f "$ROM_CUSTOM" "$CUSTOM"; then
+	log "copy from ROM failed; backup kept at $bak"
+	exit 1
+fi
+if ! cmp -s "$ROM_CUSTOM" "$CUSTOM"; then
+	log "migrated content mismatch; backup kept at $bak"
+	exit 1
+fi
+if ! chmod 0755 "$CUSTOM"; then
+	log "chmod failed; backup kept at $bak"
+	exit 1
+fi
+log "Migrated AX6 custom firewall rules to RT-06 v2 (backup: $bak)"
 exit 0
