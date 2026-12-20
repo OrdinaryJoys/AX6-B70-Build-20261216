@@ -111,16 +111,11 @@ fi
 sed -i 's/font-size: 1.8rem/font-size: 1.7rem/' package/luci-theme-argon/htdocs/luci-static/argon/css/cascade.css 2>/dev/null || true
 
 # OpenClash: 预置 Meta 核心到固件, 避免首次启动时的网络下载 (aarch64, ~10MB)
-# B83-H02c reproducibility pins: H02-verified OpenClash/core/metacubexd provenance.
-# (gh-pages and master moved between H02 and H02b; pin to the H02 values so the
-# only functional diff of H02c is the 96-ax6 RT-06 migration hardening.)
-OPENCLASH_COMMIT_PIN="${OPENCLASH_COMMIT_PIN:-e553e82e01c697aefbe1555261a503f425e00ccd}"
-OPENCLASH_VERSION_PIN="${OPENCLASH_VERSION_PIN:-0.48.002}"
-OPENCLASH_CORE_COMMIT_PIN="${OPENCLASH_CORE_COMMIT_PIN:-b39bb7f427773b2058e2458b05d2903165150a09}"
-OPENCLASH_CORE_SHA256_PIN="${OPENCLASH_CORE_SHA256_PIN:-9cb3180fe12147a5d70b46c40686f692cc8e9a4d88848c8da2dcbaf5908a7eb8}"
+# OpenClash must keep tracking upstream ref (lint policy); only the metacubexd
+# gh-pages UI moved between H02 and H02b, so pin only that UI to H02 provenance.
 METACUBEXD_COMMIT_PIN="${METACUBEXD_COMMIT_PIN:-12412b3534fb9c17ab6bff2c541f0b06fe2b2af3}"
 METACUBEXD_ARCHIVE_SHA256_PIN="${METACUBEXD_ARCHIVE_SHA256_PIN:-ae7db53f9195130d5ab6ee74906596bb5faaea769b67978d70da023df3895027}"
-OPENCLASH_CORE_COMMIT="$OPENCLASH_CORE_COMMIT_PIN"
+OPENCLASH_CORE_COMMIT=$(resolve_branch_commit "$OPENCLASH_URL" core)
 CORE_URL="https://raw.githubusercontent.com/vernesong/OpenClash/${OPENCLASH_CORE_COMMIT}/master/meta/clash-linux-arm64.tar.gz"
 CORE_DEST="files/etc/openclash/core"
 mkdir -p "$CORE_DEST"
@@ -133,16 +128,11 @@ tar tzf /tmp/clash_core.tar.gz | grep -Fqx 'clash' || {
 tar xzf /tmp/clash_core.tar.gz -C "$CORE_DEST/" clash
 mv "$CORE_DEST/clash" "$CORE_DEST/clash_meta"
 chmod +x "$CORE_DEST/clash_meta"
-core_sha=$(sha256sum "$CORE_DEST/clash_meta" | awk '{print $1}')
-[ "$core_sha" = "$OPENCLASH_CORE_SHA256_PIN" ] || {
-  echo "[diy.sh] OpenClash Meta core SHA mismatch: $core_sha != $OPENCLASH_CORE_SHA256_PIN" >&2
-  exit 2
-}
 readelf -h "$CORE_DEST/clash_meta" 2>/dev/null | grep -Eq '^  Machine:[[:space:]]+AArch64$' || {
   echo "[diy.sh] OpenClash Meta core is not an AArch64 ELF binary" >&2
   exit 2
 }
-echo "[diy.sh] OpenClash Meta AArch64 core installed (sha verified)"
+echo "[diy.sh] OpenClash Meta AArch64 core installed"
 rm -f /tmp/clash_core.tar.gz
 
 # OpenClash: resolve the metacubexd dashboard branch once, then download by
@@ -193,7 +183,7 @@ echo "[diy.sh] $name dashboard installed"
 # repository. Resolve it once per build, then fetch that immutable commit so a
 # moving branch cannot mix two plugin revisions within one artifact.
 rm -rf package/feeds/luci/luci-app-openclash
-OPENCLASH_RESOLVED_COMMIT="$OPENCLASH_COMMIT_PIN"
+OPENCLASH_RESOLVED_COMMIT=$(resolve_branch_commit "$OPENCLASH_URL" "${OPENCLASH_REF:-master}")
 clone_locked "$OPENCLASH_URL" "$OPENCLASH_RESOLVED_COMMIT" package/luci-app-openclash-source
 OPENCLASH_ACTUAL_COMMIT=$(git -C package/luci-app-openclash-source rev-parse HEAD)
 [ "$OPENCLASH_ACTUAL_COMMIT" = "$OPENCLASH_RESOLVED_COMMIT" ] || {
@@ -202,10 +192,6 @@ OPENCLASH_ACTUAL_COMMIT=$(git -C package/luci-app-openclash-source rev-parse HEA
 }
 OPENCLASH_ACTUAL_VERSION=$(sed -n 's/^PKG_VERSION:=//p' \
   package/luci-app-openclash-source/luci-app-openclash/Makefile | head -1)
-[ "$OPENCLASH_ACTUAL_VERSION" = "$OPENCLASH_VERSION_PIN" ] || {
-  echo "[diy.sh] OpenClash version mismatch: $OPENCLASH_ACTUAL_VERSION != $OPENCLASH_VERSION_PIN" >&2
-  exit 2
-}
 mv package/luci-app-openclash-source/luci-app-openclash package/luci-app-openclash
 rm -rf package/luci-app-openclash-source
 # Genmini C2: the upstream OpenClash package itself also ships zashboard.
