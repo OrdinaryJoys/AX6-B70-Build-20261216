@@ -127,6 +127,9 @@ b13801c3fb3980fc292ad983b41074d92986dd0c12b421f2f15f70f3ce9be128  package/libs/o
 e8d5f43359be3120e8dec131c2261f771a19880f1640f551428aed65a49e248c  package/libs/openssl/patches/100-Configure-afalg-support.patch
 4c903c3b8f58603652e20df4944bb749c0e40359d6eb4f7e86854c49bffefc7e  package/libs/openssl/patches/110-openwrt_targets.patch
 e924566e22f5c411110bb34b663ffaa67332c072cf18e8536567cf7212caa8e4  package/libs/openssl/patches/140-allow-prefer-chacha20.patch
+b0d00a92ea689c2a240320a7766f8c8df62a18edb3c74e7bbbfe4e2bc7d6b6d6  package/libs/ustream-ssl/Makefile
+25cbd4a4add532a70e8dda13cd7b28bb331663614dd752f5aacf3c5d421d0c39  package/libs/ustream-ssl/patches/001-ustream-ssl-stop-connect-attempts-after-the-stream-w.patch
+50b4beda1d15307a7efeb99d328c02ed26487f0e8b2941637b72ebfcc0599536  package/libs/ustream-ssl/patches/002-ustream-ssl-do-not-send-pending-data-to-a-peer-rejec.patch
 e408f4c771fc47395052af7bab163429402e903dfc8c1e2389fba38ad4633031  package/network/config/firewall4/patches/001-firewall4-add-support-for-fullcone-nat.patch
 ae4c2be898a56724fd75691d493cf993fb0097f10916bf0fc2bdf53be9e481c9  package/network/config/firewall4/patches/002-fw4-keep-active-rules-on-render-failure.patch
 a08791417f3535515642f4ed2b0864fbbdbdd650e0e16fa25a239a38e287fde2  package/network/config/firewall4/patches/003-fw4-publish-state-after-commit.patch
@@ -239,6 +242,7 @@ aa483eb6d78a6fa4983ce9309d58b363a883bed33105f0d0a86df2999ee84e58  package/networ
 47b5bb4a94e6fb2bbd5979d0a74597a0165336c802e08311940b35bfe844e620  package/network/utils/curl/Makefile
 497edc38d2c0356398aca1f2dd2aba85da0c448e43e768544a8a7804b3681881  package/network/utils/curl/PROVENANCE.md
 28330a528521a94545fddcf31770ae57400d0e1eb7145a4346e9bbfcbcd4d63c  package/network/utils/curl/patches/200-no_docs_tests.patch
+15808501900d40c42cd1bb33d9ae2b8d2ba3424959dcb581de64576115febfee  package/network/utils/iwinfo/Makefile
 5d0d91bbed2395c81140ea3136cd3f684acbbc771bc6f859ad0997eed3874134  package/qca-nss/qca-mcs/Makefile
 644707a8d425ac61b714225eb0562b704664cdb4457fcd1998d3f7921f462dd7  package/qca-nss/qca-mcs/patches/009-quiet-unconfigured-wifi-leave-events.patch
 35e4726ef85f7c15f6cc7eeca2cb00c68914551d654daa64eeec77b33c329545  package/qca-nss/qca-mcs/patches/021-bound-control-protocol-and-source-lists.patch
@@ -351,6 +355,7 @@ d77e97af48201efb952bc43afbb6c6b626be8a5e185c1c9d182b9c451910b362  package/qca-ns
 50d8de2b32fa14391f1225d2ee677b10985b6d65c83169556cab090cf4c2087e  package/qca-nss/qca-ssdk/patches/054-ssdk-root-init-retention.patch
 57c269c6bb06c02982b4d37217c1fbd2e9ddca92b73b2105e280dd18ed7efe1a  package/qca-nss/qca-ssdk/patches/055-ssdk-mib-start-physical-port.patch
 4f247e98c674d58ea11815bc6bb840223953de113b18e925ce8495d3ae7b6b8a  package/qca-nss/qca-ssdk/patches/056-ssdk-mib-refuse-empty-physical-port-range.patch
+33d40c1fb3eac5ca7ffb68479169d9247c2fc063d0e7fd6631503a4704a94f5b  package/system/ca-certificates/Makefile
 f12ad2d5c1d0f8727838415a3cf317fabb00b974431133984622e827d71f7dc4  package/system/procd/Makefile
 1eab24493e6973662fc583d89acfea73ccc7bcd01c4b49d0323bd2c804dcd288  package/system/rpcd/AX6-VALIDATION.md
 6ebe13075b482bf4027952e3debd1f915e9cb0f8ac365853586c0313e9dc8a48  package/system/rpcd/Makefile
