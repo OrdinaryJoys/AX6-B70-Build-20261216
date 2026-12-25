@@ -28,6 +28,7 @@ grep -Fqx 'echo after-policy' "$TMP/luci-openclash"
 test "$(grep -Fc '/etc/openclash/config/' "$TMP/luci-openclash")" -eq 1
 test "$(grep -Fc '/etc/openclash/custom/' "$TMP/luci-openclash")" -eq 1
 test "$(grep -Fc '/etc/openclash/overwrite/' "$TMP/luci-openclash")" -eq 1
+test "$(grep -Fc '/etc/openclash/history/' "$TMP/luci-openclash")" -eq 1
 if grep -Fqx '/etc/openclash/' "$TMP/luci-openclash"; then
     echo "test-openclash-keep-policy: broad keep path survived" >&2
     exit 1

@@ -135,8 +135,9 @@ readelf -h "$CORE_DEST/clash_meta" 2>/dev/null | grep -Eq '^  Machine:[[:space:]
 echo "[diy.sh] OpenClash Meta AArch64 core installed"
 rm -f /tmp/clash_core.tar.gz
 
-# OpenClash: resolve the metacubexd dashboard branch once, then download by
-# immutable commit so the final rootfs can be traced and reproduced.
+# OpenClash: download metacubexd by the immutable METACUBEXD_COMMIT_PIN so the
+# final rootfs can be traced and reproduced. METACUBEXD_REF ('gh-pages') is
+# provenance metadata only and is NOT used as the fetch reference.
 DASH_DIR="files/usr/share/openclash/ui"
 METACUBEXD_REPO="https://github.com/MetaCubeX/metacubexd.git"
 METACUBEXD_REF="gh-pages"
@@ -225,6 +226,10 @@ python3 "$REPO_ROOT/.github/scripts/inject-openclash-state-generation.py" apply 
   package/luci-app-openclash/root/etc/init.d/openclash
 python3 "$REPO_ROOT/.github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py" apply \
   package/luci-app-openclash/root/etc/init.d/openclash
+"$REPO_ROOT/.github/scripts/inject-openclash-c02-reload-budget.sh" \
+  package/luci-app-openclash/root/etc/init.d/openclash
+"$REPO_ROOT/.github/scripts/inject-openclash-pf04-watchdog-guard.sh" \
+  package/luci-app-openclash/root/usr/share/openclash/openclash_watchdog.sh
 "$REPO_ROOT/AX6-IPQ/scripts/check-openclash-runtime-contract.sh" \
   package/luci-app-openclash/root/etc/init.d/openclash
 printf '%s\n' "$OPENCLASH_ACTUAL_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
@@ -243,6 +248,7 @@ printf '%s\n' "$OPENCLASH_ACTUAL_COMMIT" | grep -Eq '^[0-9a-f]{40}$' || {
   echo "OPENCLASH_CORE_URL=$CORE_URL"
   echo "OPENCLASH_CORE_SHA256=$(sha256sum "$CORE_DEST/clash_meta" | awk '{print $1}')"
   echo "METACUBEXD_REPO=$METACUBEXD_REPO"
+  # METACUBEXD_REF is provenance metadata only; METACUBEXD_COMMIT is authoritative.
   echo "METACUBEXD_REF=$METACUBEXD_REF"
   echo "METACUBEXD_COMMIT=$METACUBEXD_COMMIT"
   echo "METACUBEXD_ARCHIVE_SHA256=$METACUBEXD_ARCHIVE_SHA256"

@@ -1415,7 +1415,7 @@ jobs:
             > image-verify/openclash-keep
           cmp -s AX6-IPQ/files/lib/upgrade/keep.d/luci-app-openclash \
             image-verify/openclash-keep || {
-              echo "::error::Final rootfs OpenClash keep policy is not config/custom/overwrite"
+              echo "::error::Final rootfs OpenClash keep policy is not config/custom/overwrite/history"
               diff -u AX6-IPQ/files/lib/upgrade/keep.d/luci-app-openclash \
                 image-verify/openclash-keep || true
               exit 1

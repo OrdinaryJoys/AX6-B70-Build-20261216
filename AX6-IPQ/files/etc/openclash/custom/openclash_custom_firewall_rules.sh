@@ -25,7 +25,7 @@ ax6_zt_ports_csv() {
 }
 AX6_ZT_PORTS="$(ax6_zt_ports_csv)"
 AX6_FAKEIP4="${AX6_FAKEIP4:-198.18.0.0/16}"
-AX6_FAKEIP6="${AX6_FAKEIP6:-fdfe:dcba:9876::/64}"
+AX6_FAKEIP6="${AX6_FAKEIP6:-2001:2::/64}"
 for ip in 23.224.185.82 37.77.86.34 37.77.86.138 74.113.236.194; do
   nft list chain inet fw4 dstnat 2>/dev/null | grep -q "ip daddr $ip" || \
     nft insert rule inet fw4 dstnat ip daddr $ip counter return comment \"OpenClash AX6_CUSTOM_DSTNAT_BYPASS\"

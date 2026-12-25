@@ -145,6 +145,8 @@ cp "$TMP/case5/custom.sh" "$TMP/case5/orig"
 AX6_CUSTOM_FW_PATH="$TMP/case5/custom.sh" AX6_ROM_CUSTOM_FW_PATH="$TMP/rom/custom.sh" sh "$MIGRATE"
 cmp -s "$TMP/case5/orig" "$TMP/case5/custom.sh" || fail "case5 unknown script was modified"
 [ ! -e "$TMP/case5/custom.sh.pre-rt06-v2.bak" ] || fail "case5 unexpected backup created"
+[ -f "$TMP/case5/custom.sh.rt06-manual-required" ] || fail "case5 legacy-token unknown script did not create manual notice"
+grep -Fq 'legacy AX6 token' "$TMP/case5/custom.sh.rt06-manual-required" || fail "case5 manual notice missing reason"
 
 # Case 6: invalid/old ROM source -> no migration
 printf '#!/bin/sh\n# not RT-06 v2\n' > "$TMP/rom-bad.sh"
@@ -164,6 +166,96 @@ chmod 0755 "$TMP/case7"
 [ "$rc_backupfail" -ne 0 ] || fail "case7 backup failure unexpectedly succeeded"
 cmp -s "$LEGACY_B65" "$TMP/case7/custom.sh" || fail "case7 script overwritten despite backup failure"
 [ ! -e "$TMP/case7/custom.sh.pre-rt06-v2.bak" ] || fail "case7 backup unexpectedly exists"
+
+# Case 8 (AR-07): checksum tool failure must fail closed and retry, not treat
+# the custom script as an unknown third-party script and exit 0.
+mkdir -p "$TMP/case8" "$TMP/no-hash-bin"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/no-hash-bin/sha256sum"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/no-hash-bin/shasum"
+chmod 0755 "$TMP/no-hash-bin/sha256sum" "$TMP/no-hash-bin/shasum"
+cp "$LEGACY_B65" "$TMP/case8/custom.sh"
+rc_hashfail=0
+PATH="$TMP/no-hash-bin:$PATH" AX6_CUSTOM_FW_PATH="$TMP/case8/custom.sh" \
+    AX6_ROM_CUSTOM_FW_PATH="$TMP/rom/custom.sh" sh "$MIGRATE" >/dev/null 2>&1 || rc_hashfail=$?
+[ "$rc_hashfail" -ne 0 ] || fail "case8 hash-tool failure unexpectedly exited 0"
+cmp -s "$LEGACY_B65" "$TMP/case8/custom.sh" || fail "case8 custom script modified on hash-tool failure"
+[ ! -e "$TMP/case8/custom.sh.pre-rt06-v2.bak" ] || fail "case8 unexpected backup on hash-tool failure"
+
+# Case 9 (AR-03): partial staging copy must fail closed, clean the temp file,
+# and leave CUSTOM byte-identical (never expose a truncated v2-marked file).
+mkdir -p "$TMP/case9" "$TMP/partial-cp-bin"
+cat > "$TMP/partial-cp-bin/cp" <<'STUB'
+#!/bin/sh
+last=""
+for a in "$@"; do last="$a"; done
+case "$last" in
+    *.rt06-v2.tmp.*)
+        printf '# AX6 RT-06 custom firewall hardening v2\npartial\n' > "$last"
+        exit 1
+        ;;
+esac
+exec /bin/cp "$@"
+STUB
+chmod 0755 "$TMP/partial-cp-bin/cp"
+cp "$LEGACY_B65" "$TMP/case9/custom.sh"
+rc_partial=0
+PATH="$TMP/partial-cp-bin:$PATH" AX6_CUSTOM_FW_PATH="$TMP/case9/custom.sh" \
+    AX6_ROM_CUSTOM_FW_PATH="$TMP/rom/custom.sh" sh "$MIGRATE" >/dev/null 2>&1 || rc_partial=$?
+[ "$rc_partial" -ne 0 ] || fail "case9 partial staging copy unexpectedly exited 0"
+cmp -s "$LEGACY_B65" "$TMP/case9/custom.sh" || fail "case9 CUSTOM changed after partial staging copy"
+if ls "$TMP/case9"/*.rt06-v2.tmp.* >/dev/null 2>&1; then
+    fail "case9 left a staging temp file behind"
+fi
+
+# Case 10 (AR-04/AR-02): backup name must avoid an existing .bak.$$.N chain even
+# when the PID repeats across boots, and the file log must record the migration
+# (logger can be lost before logd starts).
+mkdir -p "$TMP/case10"
+cat > "$TMP/case10/run.sh" <<'WRAP'
+#!/bin/sh
+custom="$1"
+migrate="$2"
+: > "$custom.pre-rt06-v2.bak"
+: > "$custom.pre-rt06-v2.bak.$$.1"
+: > "$custom.pre-rt06-v2.bak.$$.2"
+exec sh "$migrate"
+WRAP
+chmod 0755 "$TMP/case10/run.sh"
+cp "$LEGACY_B65" "$TMP/case10/custom.sh"
+AX6_CUSTOM_FW_PATH="$TMP/case10/custom.sh" AX6_ROM_CUSTOM_FW_PATH="$TMP/rom/custom.sh" \
+    AX6_RT06_LOG="$TMP/case10/rt06.log" \
+    sh "$TMP/case10/run.sh" "$TMP/case10/custom.sh" "$MIGRATE"
+grep -Fq '# AX6 RT-06 custom firewall hardening v2' "$TMP/case10/custom.sh" || fail "case10 migration did not complete"
+case10_bak=$(ls "$TMP/case10"/custom.sh.pre-rt06-v2.bak.*.3 2>/dev/null | head -n 1)
+[ -n "$case10_bak" ] || fail "case10 did not select the next free .$$.N backup name"
+cmp -s "$LEGACY_B65" "$case10_bak" || fail "case10 backup content mismatch"
+grep -Fq 'Migrated AX6 custom firewall rules to RT-06 v2' "$TMP/case10/rt06.log" || fail "case10 file log missing migration line"
+
+# Case 11 (AR-06): missing ROM source -> no-op, no backup.
+mkdir -p "$TMP/case11"
+cp "$LEGACY_B65" "$TMP/case11/custom.sh"
+AX6_CUSTOM_FW_PATH="$TMP/case11/custom.sh" AX6_ROM_CUSTOM_FW_PATH="$TMP/no-such-rom.sh" sh "$MIGRATE"
+cmp -s "$LEGACY_B65" "$TMP/case11/custom.sh" || fail "case11 modified custom without ROM"
+[ ! -e "$TMP/case11/custom.sh.pre-rt06-v2.bak" ] || fail "case11 unexpected backup without ROM"
+
+# Case 12 (AR-06): missing CUSTOM -> no-op, no file created.
+AX6_CUSTOM_FW_PATH="$TMP/case12-missing/custom.sh" AX6_ROM_CUSTOM_FW_PATH="$TMP/rom/custom.sh" sh "$MIGRATE"
+[ ! -e "$TMP/case12-missing/custom.sh" ] || fail "case12 created a missing custom script"
+
+# Case 13 (AR-06): empty CUSTOM -> unknown/no-op, no backup.
+mkdir -p "$TMP/case13"
+: > "$TMP/case13/custom.sh"
+AX6_CUSTOM_FW_PATH="$TMP/case13/custom.sh" AX6_ROM_CUSTOM_FW_PATH="$TMP/rom/custom.sh" sh "$MIGRATE"
+[ ! -s "$TMP/case13/custom.sh" ] || fail "case13 empty custom script was changed"
+[ ! -e "$TMP/case13/custom.sh.pre-rt06-v2.bak" ] || fail "case13 unexpected backup for empty script"
+
+# Case 14 (AR-06): small pre-RT-06 script (unknown) -> untouched, no backup.
+mkdir -p "$TMP/case14"
+printf '#!/bin/sh\n# small pre-RT-06 custom script\nnft insert rule inet fw4 mangle_prerouting ip saddr 192.0.2.2 counter accept comment "AX6_ZT_LAN_CLIENT_UDP_BYPASS"\n' > "$TMP/case14/custom.sh"
+cp "$TMP/case14/custom.sh" "$TMP/case14/orig"
+AX6_CUSTOM_FW_PATH="$TMP/case14/custom.sh" AX6_ROM_CUSTOM_FW_PATH="$TMP/rom/custom.sh" sh "$MIGRATE"
+cmp -s "$TMP/case14/orig" "$TMP/case14/custom.sh" || fail "case14 old small script was modified"
+[ ! -e "$TMP/case14/custom.sh.pre-rt06-v2.bak" ] || fail "case14 unexpected backup for small script"
 
 pass "96-ax6-openclash-custom-fw-rt06 migration verified (B65/H01 fixtures, fail-closed backup, ROM-v2, unknown untouched, idempotent)"
 

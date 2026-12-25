@@ -1,5 +1,5 @@
 #!/bin/sh
-# AX6 B83-H02b (FW-P1-2 hardening): Reconcile legacy/v1 OpenClash custom firewall
+# AX6 H02c/B84 (FW-P1-2 hardening): Reconcile legacy/v1 OpenClash custom firewall
 # rules on keep-config sysupgrade. Runs BEFORE /etc/uci-defaults/luci-openclash
 # ('96-' < 'luci-') so OpenClash's backup copy also receives RT-06 v2.
 # Fail-closed: never overwrite unless a unique backup is created and verified.
@@ -12,7 +12,12 @@ MARKER_V1="# AX6 RT-06 custom firewall hardening v1"
 # Known unmodified AX6 inputs: B65 legacy (3980 B) and B83-H01 RT-06 v1 (5440 B).
 LEGACY_B65_SHA="70adeb3b6ee1129782fa446aded318c8ac54c6cd049ee3b4a70773d492c95239"
 LEGACY_H01_SHA="a293f93791de99bea7814cebc04294ab05611cde881780bd7620a06853087905"
-log() { logger -t ax6-rt06-migrate "$*" 2>/dev/null || true; }
+LOG_FILE="${AX6_RT06_LOG:-/tmp/ax6-rt06-migrate.log}"
+# AR-02: logger may run before logd creates /dev/log; also persist a file line.
+log() {
+	logger -t ax6-rt06-migrate "$*" 2>/dev/null || true
+	printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null || true)" "$*" >> "$LOG_FILE" 2>/dev/null || true
+}
 
 [ -f "$ROM_CUSTOM" ] || exit 0
 [ -f "$CUSTOM" ] || exit 0
@@ -34,41 +39,84 @@ if grep -Fq "$MARKER_V1" "$CUSTOM" 2>/dev/null; then
 	legacy=1
 fi
 cur_sha=$( (sha256sum "$CUSTOM" 2>/dev/null || shasum -a 256 "$CUSTOM" 2>/dev/null) | awk '{print $1}' | head -n 1 || true )
+if [ -z "$cur_sha" ]; then
+	log "cannot compute custom firewall checksum; refusing migration (will retry)"
+	exit 1
+fi
 case "$cur_sha" in
 	"$LEGACY_B65_SHA"|"$LEGACY_H01_SHA") legacy=1 ;;
 esac
 if [ "$legacy" -ne 1 ]; then
+	# AR-01: a hand-edited legacy script has an unknown hash. Never overwrite it,
+	# but leave a persistent notice when it still carries an old AX6 token so the
+	# silent "unknown -> exit 0" cannot hide the lost RT-06 migration.
+	if grep -Fq 'AX6_ZT_LAN_CLIENT_UDP_BYPASS' "$CUSTOM" 2>/dev/null; then
+		notice="${AX6_RT06_NOTICE:-${CUSTOM}.rt06-manual-required}"
+		{
+			printf 'AX6 RT-06 migration required manual review\n'
+			printf 'custom script: %s\n' "$CUSTOM"
+			printf 'reason: unknown hash but contains legacy AX6 token(s); file was not overwritten\n'
+		} > "$notice" 2>/dev/null || true
+		log "unknown legacy-token custom script; manual RT-06 migration required (notice: $notice)"
+	else
 	log "unknown custom firewall script (not RT-06 v1 / known legacy); leaving untouched"
+	fi
 	exit 0
 fi
 
 # Never overwrite an existing backup: use a PID-suffixed name if needed.
 bak="${CUSTOM}.pre-rt06-v2.bak"
 if [ -e "$bak" ]; then
-	bak="${bak}.$$"
-	if [ -e "$bak" ]; then
-		log "backup path already exists: $bak; refusing migration"
-		exit 1
-	fi
+	# AR-04: PID can repeat across boots; probe sequential suffixes for a free name.
+	n=1
+	while [ -e "${bak}.$$.$n" ]; do
+		n=$((n + 1))
+		if [ "$n" -gt 99 ]; then
+			log "no free backup path for $bak; refusing migration"
+			exit 1
+		fi
+	done
+	bak="${bak}.$$.$n"
 fi
 if ! cp -p "$CUSTOM" "$bak"; then
+	rm -f "$bak" 2>/dev/null || true
 	log "backup failed ($bak); refusing migration"
 	exit 1
 fi
 if ! cmp -s "$CUSTOM" "$bak"; then
+	rm -f "$bak" 2>/dev/null || true
 	log "backup verification failed ($bak); refusing migration"
 	exit 1
 fi
-if ! cp -f "$ROM_CUSTOM" "$CUSTOM"; then
-	log "copy from ROM failed; backup kept at $bak"
+# AR-03: stage in the same directory and atomically rename, so a partial copy
+# can never leave a truncated CUSTOM that still contains the v2 marker.
+tmp="${CUSTOM}.rt06-v2.tmp.$$"
+if [ -e "$tmp" ]; then
+	log "staging path already exists: $tmp; refusing migration"
+	exit 1
+fi
+if ! cp -f "$ROM_CUSTOM" "$tmp"; then
+	rm -f "$tmp" 2>/dev/null || true
+	log "copy from ROM to staging failed; backup kept at $bak"
+	exit 1
+fi
+if ! cmp -s "$ROM_CUSTOM" "$tmp"; then
+	rm -f "$tmp" 2>/dev/null || true
+	log "staged content mismatch; backup kept at $bak"
+	exit 1
+fi
+if ! chmod 0755 "$tmp"; then
+	rm -f "$tmp" 2>/dev/null || true
+	log "chmod failed; backup kept at $bak"
+	exit 1
+fi
+if ! mv -f "$tmp" "$CUSTOM"; then
+	rm -f "$tmp" 2>/dev/null || true
+	log "atomic replace failed; backup kept at $bak"
 	exit 1
 fi
 if ! cmp -s "$ROM_CUSTOM" "$CUSTOM"; then
 	log "migrated content mismatch; backup kept at $bak"
-	exit 1
-fi
-if ! chmod 0755 "$CUSTOM"; then
-	log "chmod failed; backup kept at $bak"
 	exit 1
 fi
 log "Migrated AX6 custom firewall rules to RT-06 v2 (backup: $bak)"

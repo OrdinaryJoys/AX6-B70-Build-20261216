@@ -734,12 +734,13 @@ if uci -q get openclash.config >/dev/null 2>&1; then
     elif printf '%s\n' \
         /etc/openclash/config/ \
         /etc/openclash/custom/ \
-        /etc/openclash/overwrite/ | cmp -s - "$oc_keep_file"; then
-        ok "OpenClash: sysupgrade keeps only config/custom/overwrite"
+        /etc/openclash/overwrite/ \
+        /etc/openclash/history/ | cmp -s - "$oc_keep_file"; then
+        ok "OpenClash: sysupgrade keeps config/custom/overwrite/history"
     elif grep -Fqx '/etc/openclash/' "$oc_keep_file"; then
         warn "OpenClash: legacy sysupgrade policy keeps core/Geo/cache and can duplicate ROM files in overlay"
     else
-        warn "OpenClash: sysupgrade keep policy differs from config/custom/overwrite"
+        warn "OpenClash: sysupgrade keep policy differs from config/custom/overwrite/history"
     fi
     if [ -f /rom/etc/openclash/core/clash_meta ] &&
        [ -f /overlay/upper/etc/openclash/core/clash_meta ]; then

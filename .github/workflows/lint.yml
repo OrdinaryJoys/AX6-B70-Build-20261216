@@ -138,6 +138,8 @@ jobs:
           sh tests/test-vlan-add.sh
           sh tests/test-openvpn-defaults.sh
           sh tests/test-openclash-dns-health.sh
+          sh tests/test-openclash-pf04-watchdog-guard.sh
+          sh tests/test-openclash-c02-inject.sh
           python3 tests/test-openclash-dns-scope.py
           AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-proxy-scope.py
           python3 tests/test-rps-image-mode-gate.py
@@ -790,10 +792,11 @@ jobs:
           expected_openclash_keep=$(printf '%s\n' \
             /etc/openclash/config/ \
             /etc/openclash/custom/ \
-            /etc/openclash/overwrite/)
+            /etc/openclash/overwrite/ \
+            /etc/openclash/history/)
           actual_openclash_keep=$(cat AX6-IPQ/files/lib/upgrade/keep.d/luci-app-openclash)
           if [ "$actual_openclash_keep" != "$expected_openclash_keep" ]; then
-            echo "::error::OpenClash sysupgrade keep policy must be exactly config/custom/overwrite"
+            echo "::error::OpenClash sysupgrade keep policy must be exactly config/custom/overwrite/history"
             exit 1
           fi
           grep -Fqx '/etc/openclash/config/' AX6-IPQ/files/etc/sysupgrade.conf
@@ -826,7 +829,7 @@ jobs:
               'METACUBEXD_ARCHIVE_SHA256' \
               'etc/openclash/core/clash_meta' \
               'lib/upgrade/keep.d/luci-app-openclash' \
-              'Final rootfs OpenClash keep policy is not config/custom/overwrite' \
+              'Final rootfs OpenClash keep policy is not config/custom/overwrite/history' \
               'enforce-openclash-keep-policy.sh check' \
               'Final rootfs sysupgrade policy differs from the reviewed AX6 policy' \
               'usr/share/openclash/ui/metacubexd/index\.html' \

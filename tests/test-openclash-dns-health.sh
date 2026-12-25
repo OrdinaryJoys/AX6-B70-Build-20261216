@@ -90,6 +90,43 @@ if DNSMASQ_SERVER=127.0.0.1#7874 PROBE_OK=0 \
 	exit 1
 fi
 
+# RT-10: absent WAN default route must suppress the OpenClash restart.
+printf 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n' \
+	> "$TMP/route-no-default"
+printf 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\nwan\t00000000\t0100A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n' \
+	> "$TMP/route-default"
+: > "$RESTART_LOG"
+(
+	STATE_FILE="$TMP/state-wan-none"
+	PROC_ROUTE_FILE="$TMP/route-no-default"
+	DNSMASQ_SERVER='127.0.0.1#7874'
+	OC_ENABLED=1
+	export STATE_FILE PROC_ROUTE_FILE DNSMASQ_SERVER OC_ENABLED
+	for n in 2000 2001 2002; do
+		CORE_PID=5555 TEST_UPTIME="$n" PROBE_OK=0 run_health || true
+	done
+)
+[ ! -s "$RESTART_LOG" ] || {
+	echo "RT-10: restart happened without a WAN default route" >&2
+	exit 1
+}
+
+# With a WAN default route present, the third consecutive failure restarts.
+(
+	STATE_FILE="$TMP/state-wan-yes"
+	PROC_ROUTE_FILE="$TMP/route-default"
+	DNSMASQ_SERVER='127.0.0.1#7874'
+	OC_ENABLED=1
+	export STATE_FILE PROC_ROUTE_FILE DNSMASQ_SERVER OC_ENABLED
+	for n in 3000 3001 3002; do
+		CORE_PID=6666 TEST_UPTIME="$n" PROBE_OK=0 run_health || true
+	done
+)
+grep -Fqx restart "$RESTART_LOG" || {
+	echo "RT-10: restart missing despite present WAN default route" >&2
+	exit 1
+}
+
 echo 'test-openclash-dns-health: PASS'
 
 # The legacy all-or-nothing probe cannot detect a missing policy-domain probe.

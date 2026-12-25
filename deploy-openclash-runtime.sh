@@ -138,7 +138,8 @@ remote '
         /etc/config/openclash \
         /etc/openclash/custom \
         /etc/openclash/config \
-        /etc/openclash/overwrite; do
+        /etc/openclash/overwrite \
+        /etc/openclash/history; do
         test ! -L "$path"
     done
     keep=/lib/upgrade/keep.d/luci-app-openclash
@@ -149,7 +150,8 @@ remote '
     if ! printf "%s\n" \
         /etc/openclash/config/ \
         /etc/openclash/custom/ \
-        /etc/openclash/overwrite/ | cmp -s - "$keep"; then
+        /etc/openclash/overwrite/ \
+        /etc/openclash/history/ | cmp -s - "$keep"; then
         echo "error: target firmware still keeps the complete OpenClash runtime tree" >&2
         exit 5
     fi

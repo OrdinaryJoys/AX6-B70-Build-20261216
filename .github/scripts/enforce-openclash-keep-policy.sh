@@ -44,9 +44,10 @@ check_policy() {
     expected=$(printf '%s\n' \
         /etc/openclash/config/ \
         /etc/openclash/custom/ \
-        /etc/openclash/overwrite/)
+        /etc/openclash/overwrite/ \
+        /etc/openclash/history/)
     [ "$actual" = "$expected" ] || {
-        echo "OpenClash first-boot keep policy is not config/custom/overwrite" >&2
+        echo "OpenClash first-boot keep policy is not config/custom/overwrite/history" >&2
         return 2
     }
 }
@@ -71,6 +72,7 @@ case "$mode" in
                 print "/etc/openclash/config/"
                 print "/etc/openclash/custom/"
                 print "/etc/openclash/overwrite/"
+                print "/etc/openclash/history/"
                 closed = 0
                 while ((getline line) > 0) {
                     if (line == "EOF") {
