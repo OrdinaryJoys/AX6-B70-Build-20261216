@@ -35,6 +35,7 @@ KERNEL_DIAGNOSTIC = ('python3 "$GITHUB_WORKSPACE/.github/scripts/diagnose-ax6-ke
                      '--output "' + EVIDENCE + 'kernel-inputs.json"')
 KERNEL_DIAGNOSTIC_TEST = 'python3 "$GITHUB_WORKSPACE/tests/test-ax6-kernel-input-diagnostics.py"'
 KERNEL_PREPARE = 'make target/linux/prepare V=s'
+HWSPINLOCK = 'python3 -IB ../.github/scripts/verify-ax6-hwspinlock.py'
 DESTINATIONS = {WIFI: 'wifi-nss-link-return', QCOM: 'qcom-mib-width',
                 N2H: 'nss-n2h-sysctl-errors', PBUF: 'pbuf-reload',
                 PBUF_START: 'pbuf-start', IGS: 'nss-igs-interface-errors',
@@ -236,7 +237,7 @@ def recognize_command(line):
     if line == ('python3 tests/test-ssdk-mib-errors.py "$ssdk_dir" | tee "'
                 + EVIDENCE + 'ssdk.log"'):
         return
-    if line in (KERNEL_DIAGNOSTIC, KERNEL_DIAGNOSTIC_TEST, KERNEL_PREPARE):
+    if line in (KERNEL_DIAGNOSTIC, KERNEL_DIAGNOSTIC_TEST, KERNEL_PREPARE, HWSPINLOCK):
         return
     require('$(' not in line and '`' not in line, 'flow: command substitution')
     lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
@@ -287,6 +288,9 @@ def validate(workflow):
     kernel_prepare_indices = [i for i, line in enumerate(lines) if line == KERNEL_PREPARE]
     require(len(kernel_prepare_indices) == 1, 'kernel: require one exact target preparation')
     kernel_prepare_index = kernel_prepare_indices[0]
+    require(lines.count(HWSPINLOCK) == 1 and
+            kernel_prepare_index < lines.index(HWSPINLOCK) < spans['backports_dir'][0],
+            'kernel: require one exact prepared 1002 and fixture verification')
     require(kernel_prepare_index == 1,
             'kernel: target preparation must precede all kernel-root package preparation')
     require(sum('diagnose-ax6-kernel-inputs.py' in line and not line.lstrip().startswith('#')
@@ -694,6 +698,11 @@ MUTATIONS['kernel_diagnostic_test_false_branch'] = lambda t: replace_once(
     '          if false; then\n          ' + KERNEL_DIAGNOSTIC_TEST + '\n          fi')
 MUTATIONS['kernel_prepare_removed'] = lambda t: replace_once(t, '          ' + KERNEL_PREPARE + '\n', '')
 MUTATIONS['kernel_prepare_echoed'] = lambda t: replace_once(t, KERNEL_PREPARE, 'echo "' + KERNEL_PREPARE + '"')
+MUTATIONS['hwspinlock_removed'] = lambda t: replace_once(t, HWSPINLOCK, '')
+MUTATIONS['hwspinlock_swallowed'] = lambda t: replace_once(t, HWSPINLOCK, HWSPINLOCK + ' || true')
+MUTATIONS['hwspinlock_wrong_path'] = lambda t: replace_once(t, HWSPINLOCK, HWSPINLOCK + '.other')
+MUTATIONS['hwspinlock_duplicate'] = lambda t: replace_once(
+    t, HWSPINLOCK, HWSPINLOCK + '\n          ' + HWSPINLOCK)
 MUTATIONS['kernel_prepare_wrong_target'] = lambda t: replace_once(t, KERNEL_PREPARE, 'make toolchain/prepare V=s')
 MUTATIONS['kernel_prepare_swallowed'] = lambda t: replace_once(t, KERNEL_PREPARE, KERNEL_PREPARE + ' || true')
 MUTATIONS['kernel_prepare_duplicate'] = lambda t: replace_once(
