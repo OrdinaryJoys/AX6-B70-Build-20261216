@@ -145,7 +145,16 @@ jobs:
           set -eo pipefail
           # Byte-exact historical SQM fixtures have their dedicated provenance gates.
           # Keep test data out of generic shellcheck; never install it into rootfs.
-          find . -type f \( -name "*.sh" -o -path "*/uci-defaults/*" -o -path "*/hotplug.d/*" -o -path "*/sbin/*" -o -path "*/usr/sbin/*" -o -path "*/usr/bin/*" \) ! -path "./.git/*" ! -path "./tests/fixtures/sqm-locked/*" -print0 | \
+          # Jammy ShellCheck lacks the busybox directive. Check the same body
+          # as sh on old hosts, retaining the exact embedded transaction on disk.
+          txn=./.github/scripts/ax6-procd-transaction.sh
+          test "$(head -n 1 "$txn")" = '# shellcheck shell=busybox'
+          if printf '# shellcheck shell=busybox\n:\n' | shellcheck -S error - >/dev/null 2>&1; then
+            shellcheck -S error -f gcc "$txn"
+          else
+            sed '1s/shell=busybox$/shell=sh/' "$txn" | shellcheck -S error -f gcc -s sh -
+          fi
+          find . -type f \( -name "*.sh" -o -path "*/uci-defaults/*" -o -path "*/hotplug.d/*" -o -path "*/sbin/*" -o -path "*/usr/sbin/*" -o -path "*/usr/bin/*" \) ! -path "./.git/*" ! -path "./tests/fixtures/sqm-locked/*" ! -path "$txn" -print0 | \
             xargs -0 -P4 shellcheck -S error -f gcc
           sh tests/test-vlan-add.sh
           sh tests/test-openvpn-defaults.sh
@@ -553,6 +562,14 @@ jobs:
           }
           stock = parse('AX6-IPQ/.config-stock')
           expand = parse('AX6-IPQ/.config-expand')
+          # Only the stock ARM64 BCJ profile uses 512 KiB blocks.
+          block = 'CONFIG_TARGET_SQUASHFS_BLOCK_SIZE'
+          for profile, config, size in [('stock', stock, '512'), ('expand', expand, '256')]:
+              with open('AX6-IPQ/.config-' + profile) as stream:
+                  entries = [s.strip() for s in stream if s.strip().startswith((block + '=', '# ' + block + ' '))]
+              if entries != [block + '=' + size] or config.get(block) != size:
+                  sys.exit('::error::Wrong or ambiguous SquashFS block size for ' + profile)
+          allowed.add(block)
           unexpected = [
               symbol
               for symbol in sorted(set(stock) | set(expand))
