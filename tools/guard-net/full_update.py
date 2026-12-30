@@ -25,7 +25,7 @@ from functools import lru_cache
 
 # This build is for the pinned immutable REV-02 libnftables ABI.
 LIB = '/usr/lib/libnftables.so.1.1.0'
-PIN = 'd54b30ebaf94d3ffb528649972fc7e2a68a3f6a04d9cd3afcdce033df929cb83'
+PIN = 'ade9ced46828ef6092dac2a8dd4501efb2d940625cda277ce1d9ff04b162f153'
 _PREFIX = (b'destroy table inet ax6_guard_net\n'
            b'destroy table bridge ax6_guard_l2\n'
            b'table inet ax6_guard_net {\n')

@@ -19,7 +19,8 @@ raise SystemExit(json.loads(os.environ['AX6_TEST_MAKE_RCS'])[len(calls)-1])
 '''
 results = []
 
-def scenario(name, rcs, expected, jobs='4', tee_failure=False, existing=False, symlink=False, mode=None):
+def scenario(name, rcs, expected, jobs='4', tee_failure=False, existing=False, symlink=False, mode=None,
+             epoch=None, date=None):
     with tempfile.TemporaryDirectory(prefix='ax6-compile-evidence-') as temporary:
         base = Path(temporary)
         tools = base / 'tools'
@@ -38,6 +39,13 @@ def scenario(name, rcs, expected, jobs='4', tee_failure=False, existing=False, s
         if symlink:
             output.symlink_to(base / 'missing', target_is_directory=True)
         env = os.environ.copy()
+        env.pop('AX6_SOURCE_DATE_EPOCH', None)
+        args = []
+        if epoch is not None:
+            env['AX6_SOURCE_DATE_EPOCH'] = epoch
+            args.append('SOURCE_DATE_EPOCH=' + epoch)
+        if date is not None:
+            (base / 'version.date').write_text(date + '\n')
         env['PATH'] = str(tools) + os.pathsep + env['PATH']
         env['AX6_TEST_MAKE_TRACE'] = str(base / 'calls.json')
         env['AX6_TEST_MAKE_RCS'] = json.dumps(rcs)
@@ -59,16 +67,21 @@ def scenario(name, rcs, expected, jobs='4', tee_failure=False, existing=False, s
             summary = events[-1]
             assert summary['event'] == 'summary' and summary['parallel_rc'] == rcs[0]
             assert summary['overall_rc'] == expected
-            assert calls[0] == ['-j4', 'V=s']
+            assert calls[0] == ['-j4', *args, 'V=s']
             assert (output / 'compile-parallel.log').read_text().startswith('compile fixture: 1')
             if rcs[0] and mode != '--once':
-                assert calls == [['-j4', 'V=s'], ['-j1', 'V=s']]
+                assert calls == [['-j4', *args, 'V=s'], ['-j1', *args, 'V=s']]
                 assert summary['serial_rc'] == rcs[1]
                 assert (output / 'compile-serial.log').read_text().startswith('compile fixture: 2')
             else:
                 assert len(calls) == 1 and summary['serial_rc'] is None
         results.append({'name': name, 'exit': completed.returncode, 'calls': calls})
 
+scenario('locked-epoch-both-attempts', [4, 0], 0, epoch='1798185258', date='1798185258')
+scenario('locked-epoch-once', [0], 0, mode='--once', epoch='1798185258', date='1798185258')
+scenario('date-required', [0], 2, epoch='1798185258')
+scenario('date-drift', [0], 2, epoch='1798185258', date='1764937090')
+scenario('wrong-epoch', [0], 2, epoch='1764937090', date='1764937090')
 scenario('parallel-success-no-retry', [0], 0)
 scenario('parallel-failure-serial-success-retains-first-rc', [9, 0], 0)
 scenario('both-fail-preserve-serial-rc', [9, 23], 23)

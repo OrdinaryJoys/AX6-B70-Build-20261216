@@ -370,7 +370,16 @@ def packages(data, make):
     return oc.split('-')[0].encode()
 
 
+def nft_pin(fs, pkg):
+    # Verify the actual immutable bytes, not just the package version or SONAME.
+    module = direct(pkg / 'runtime/full_update.py')
+    pin, = re.findall(rb"^PIN = '([0-9a-f]{64})'$", module, re.M)
+    library = fs.file('usr/lib/libnftables.so.1.1.0', '-rwxr-xr-x')
+    need(sha(library) == pin.decode('ascii'), 'Guard libnftables PIN mismatch')
+
+
 def image(fs, build, pkg, items, core):
+    nft_pin(fs, pkg)
     runpy.run_path(str(ROOT / "AX6-IPQ/scripts/prepare-dashboard.py"))["check_image"](fs)
     version = packages(fs.file('usr/lib/opkg/status'), (pkg / 'Makefile').read_text())
     accounts(fs.file('etc/passwd'), fs.file('etc/group'))

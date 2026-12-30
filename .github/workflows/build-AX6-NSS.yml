@@ -953,7 +953,7 @@ jobs:
           make target/linux/prepare V=s
           sh tests/test-edma-correctness-prerequisites.sh
           sh tests/test-apcs-regmap-boundary.sh
-          sh tests/test-qcom-hwspinlock-regmap-boundary.sh
+          python3 -IB ../.github/scripts/verify-ax6-hwspinlock.py
           sh tests/test-qca-nss-pbuf-readback.sh
           sh tests/test-ath11k-nss-tx-desc-profile.sh
           sh tests/test-qca-mcs-log-level.sh
@@ -1298,6 +1298,7 @@ jobs:
         working-directory: ./openwrt
         run: |
           set -eo pipefail
+          test "$AX6_SOURCE_DATE_EPOCH" = 1798185258
           echo "$(nproc) thread compile"
           python3 -IB ../.github/scripts/verify-ax6-r13.py stage "$PWD"
           bash ../.github/scripts/compile-ax6-with-evidence.sh "$(nproc)" ../build-evidence --once
