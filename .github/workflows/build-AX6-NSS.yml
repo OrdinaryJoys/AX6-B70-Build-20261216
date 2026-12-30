@@ -1882,11 +1882,17 @@ jobs:
           }
           unsquashfs -cat "$rootfs" etc/init.d/openclash \
             > image-verify/openclash.init
-          grep -Fq '/usr/bin/ax6-openclash-zerotier-bypass' \
-            image-verify/openclash.init || {
-              echo "::error::Final rootfs OpenClash init is missing the ZeroTier bypass hook"
-              exit 1
-            }
+          # Guard V2 owns prerouting. Only the ZeroTier reconciler maintains
+          # compatibility bypass rules when legacy output chains are present.
+          cmp AX6-IPQ/openclash-v2/delta/root/etc/init.d/openclash image-verify/openclash.init
+          grep -Fxq '# AX6 Guard V2 native ingress' image-verify/openclash.init
+          grep -Fq "[ \"\$router_self_proxy\" = 0 ] && [ \"\$enable_redirect_dns\" = 0 ]" image-verify/openclash.init
+          grep -Fq '/usr/sbin/ax6-guard-v2 register-proxy || return 1' image-verify/openclash.init
+          grep -Fq '1:firewall|1:manual) /usr/sbin/ax6-guard-v2 proxy-check ;;' image-verify/openclash.init
+          if grep -Eq '/usr/bin/ax6-openclash-zerotier-bypass|set_firewall|revert_firewall|nft (add|insert|delete|flush)' image-verify/openclash.init; then
+            echo "::error::Legacy firewall writer in Guard V2 OpenClash service"
+            exit 1
+          fi
           unsquashfs -cat "$rootfs" usr/sbin/ax6-zerotier-reconcile \
             > image-verify/ax6-zerotier-reconcile
           unsquashfs -cat "$rootfs" usr/sbin/ax6-zerotier-health \
@@ -1895,6 +1901,11 @@ jobs:
             > image-verify/ax6-openclash-zerotier-bypass
           unsquashfs -cat "$rootfs" etc/init.d/ax6-zerotier-reconcile \
             > image-verify/ax6-zerotier-reconcile.init
+          cmp AX6-IPQ/files/usr/sbin/ax6-zerotier-reconcile image-verify/ax6-zerotier-reconcile
+          cmp AX6-IPQ/files/usr/bin/ax6-openclash-zerotier-bypass image-verify/ax6-openclash-zerotier-bypass
+          grep -Fq '/usr/bin/ax6-openclash-zerotier-bypass' image-verify/ax6-zerotier-reconcile
+          grep -Fq 'sync_bypass --sync ' image-verify/ax6-zerotier-reconcile
+          grep -Fq 'sync_bypass --cleanup || status=1' image-verify/ax6-zerotier-reconcile
           grep -Fq 'read_stable_settings' image-verify/ax6-zerotier-reconcile
           grep -Fq 'nft_iface_predicate()' image-verify/ax6-zerotier-reconcile || {
             echo "::error::Final rootfs ZeroTier reconciler is missing scalar interface predicates"
@@ -1921,7 +1932,8 @@ jobs:
             exit 1
           fi
           grep -Fqx 'START=91' image-verify/ax6-zerotier-reconcile.init
-          sh -n image-verify/ax6-zerotier-health image-verify/ax6-openclash-dns-health
+          sh -n image-verify/ax6-zerotier-health
+          sh -n image-verify/ax6-openclash-dns-health
           grep -Fq "FAILURE_THRESHOLD=\"\${FAILURE_THRESHOLD:-3}\"" image-verify/ax6-zerotier-health
           grep -Fq "RESTART_COOLDOWN=\"\${RESTART_COOLDOWN:-300}\"" image-verify/ax6-zerotier-health
           grep -Fq "FAILURE_THRESHOLD=\"\${FAILURE_THRESHOLD:-3}\"" image-verify/ax6-openclash-dns-health
