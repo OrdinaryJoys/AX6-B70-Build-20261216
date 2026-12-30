@@ -959,6 +959,10 @@
             "run": null
           },
           {
+            "name": "Verify AX6 Guard V2 packaging and both build gates",
+            "run": "4d2c346907caab942063f2ab2749ae410b5fab55fe644f67bfa7f5e1efd81bb6"
+          },
+          {
             "name": "Shellcheck (errors only block)",
             "run": null
           },

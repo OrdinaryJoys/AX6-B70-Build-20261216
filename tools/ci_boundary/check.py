@@ -27,6 +27,7 @@ ACTIONS = {
     "easimon/maximize-build-space@fc881a613ad2a34aca9c9624518214ebc21dfc0c",
 }
 PINNED_STEPS = {
+    "Verify AX6 Guard V2 packaging and both build gates",
     "Require isolated stock build without SSH",
     "Enforce release-gate policy (no silently disabled check)",
     "Verify offline CI boundary",

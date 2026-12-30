@@ -1376,6 +1376,18 @@ jobs:
           tar -xf "${images[0]}" -C image-verify
           mapfile -d '' roots < <(find image-verify -type f -name root -print0)
           test "${#roots[@]}" -eq 1
+          # Use the same OpenWrt host tools as the 512 KiB ARM64 BCJ writer.
+          # Jammy's system liblzma may have no ARM64 filter. Avoid replacing system tools.
+          reader="$GITHUB_WORKSPACE/openwrt/staging_dir/host/bin/unsquashfs4"
+          test -f "$reader" && test -x "$reader" && test ! -L "$reader" || exit 1
+          reader_dir=$(mktemp -d "$RUNNER_TEMP/ax6-squashfs.XXXXXXXX")
+          ln -s "$reader" "$reader_dir/unsquashfs"
+          export PATH="$reader_dir:$PATH"
+          test "$(command -v unsquashfs)" = "$reader_dir/unsquashfs"
+          unsquashfs -processors 1 -cat "${roots[0]}" lib/modules/6.18.38/ecm.ko \
+            | python3 -IB -c 'import sys; d=sys.stdin.buffer.read(); sys.exit(0 if d.startswith(b"\x7fELF") and b"AX6ECM5" in d else 1)'
+          sha256sum "$reader" > image-verify/unsquashfs4.sha256
+          printf '%s\n' "$reader_dir" >> "$GITHUB_PATH"
           python3 .github/scripts/collect-vim-package-evidence.py \
             --rootfs "${roots[0]}" --packages-root openwrt/bin/packages \
             --prepared-source vim-evidence/prepared-source.json \

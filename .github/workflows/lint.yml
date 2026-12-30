@@ -313,8 +313,8 @@ jobs:
       - name: OpenClash upstream ingress and isolated nft packets
         run: |
           set -eo pipefail
-          # Resolve master for this test, not a permanent plugin version pin.
-          ref=$(git ls-remote https://github.com/vernesong/OpenClash.git refs/heads/master | awk '$2 == "refs/heads/master" {print $1}')
+          # Keep all ingress and lifecycle fixtures on the firmware revision.
+          ref=$(sed -n 's/^OPENCLASH_REF=//p' .github/ax6-nss-lock.env)
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           echo "OpenClash ingress test source=$ref"
           echo "AX6_OPENCLASH_INGRESS_REF=$ref" >> "$GITHUB_ENV"
@@ -812,14 +812,17 @@ jobs:
           grep -Fq 'CONFIG_ATH11K_NSS_MESH_SUPPORT) += ATH11K_NSS_MESH_SUPPORT' "$workflow"
           grep -Fq 'CONFIG_ATH11K_NSS_SUPPORT) += ATH11K_NSS_SUPPORT' "$workflow"
           grep -Fq 'ATH11K_NSS_SUPPORT must not force ATH11K_NSS_MESH_SUPPORT' "$workflow"
-          # shellcheck disable=SC2016 # Match literal build-time OpenClash resolution.
-          grep -Fq 'OPENCLASH_RESOLVED_COMMIT=$(resolve_branch_commit "$OPENCLASH_URL" "${OPENCLASH_REF:-master}")' AX6-IPQ/diy.sh
+          python3 -IB .github/scripts/verify-ax6-r13.py inputs
+          # shellcheck disable=SC2016 # Match immutable OpenClash revision assignment.
+          grep -Fqx 'OPENCLASH_RESOLVED_COMMIT="$OPENCLASH_REF"' AX6-IPQ/diy.sh
+          # shellcheck disable=SC2016 # Require a separate immutable core pin.
+          grep -Fqx 'OPENCLASH_CORE_COMMIT="$OPENCLASH_CORE_COMMIT_PIN"' AX6-IPQ/diy.sh
           # shellcheck disable=SC2016 # Match literal immutable checkout command.
           grep -Fq 'clone_locked "$OPENCLASH_URL" "$OPENCLASH_RESOLVED_COMMIT" package/luci-app-openclash-source' AX6-IPQ/diy.sh
           # shellcheck disable=SC2016 # Match literal resolved/actual equality gate.
           grep -Fq '[ "$OPENCLASH_ACTUAL_COMMIT" = "$OPENCLASH_RESOLVED_COMMIT" ]' AX6-IPQ/diy.sh
           if grep -Eq 'OPENCLASH_(COMMIT|VERSION)' .github/ax6-nss-lock.env AX6-IPQ/diy.sh; then
-            echo "::error::OpenClash plugin must track upstream ref, not a pinned plugin version"
+            echo "::error::The locked OPENCLASH_REF is authoritative. Do not introduce another version or commit source."
             exit 1
           fi
           expected_openclash_keep=$(printf '%s\n' \
