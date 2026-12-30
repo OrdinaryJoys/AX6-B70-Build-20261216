@@ -355,9 +355,9 @@ jobs:
         run: |
           set -eo pipefail
           set -a
-          # shellcheck source=.github/ax6-nss-lock.env
           test "$BUILD_LOCK" = .github/ax6-nss-lock.env
           python3 -IB .github/scripts/verify-ax6-r13.py inputs
+          # shellcheck source=.github/ax6-nss-lock.env
           . "$BUILD_LOCK"
           set +a
           for name in \
@@ -694,8 +694,8 @@ jobs:
             exit 1
           }
           set -a
-          # shellcheck source=/dev/null
           python3 -IB .github/scripts/verify-ax6-r13.py stage openwrt
+          # shellcheck source=/dev/null
           . "$metadata"
           set +a
           printf '%s\n' "$OPENCLASH_ACTUAL_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -1465,10 +1465,8 @@ jobs:
           python3 .github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py check image-verify/openclash-init
           unsquashfs -cat "$rootfs" usr/share/rpcd/acl.d/luci-app-uhttpd.json > image-verify/uhttpd-acl.json
           python3 .github/scripts/ax6-uhttpd-acl.py check image-verify/uhttpd-acl.json
-          for file in usr/share/firewall4/main.uc; do
-            unsquashfs -cat "$rootfs" "$file" > "image-verify/${file##*/}"
-            cmp "AX6-IPQ/files/$file" "image-verify/${file##*/}"
-          done
+          unsquashfs -cat "$rootfs" usr/share/firewall4/main.uc > image-verify/main.uc
+          cmp AX6-IPQ/files/usr/share/firewall4/main.uc image-verify/main.uc
           unsquashfs -cat "$rootfs" usr/share/openclash/openclash_history_get.sh > image-verify/openclash-history
           python3 .github/scripts/inject-openclash-history-lock.py check image-verify/openclash-history
           workers=image-verify/openclash-workers
