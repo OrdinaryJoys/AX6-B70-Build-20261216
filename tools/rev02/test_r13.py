@@ -58,7 +58,8 @@ class Admission(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'source mode'):
                 r13.package_digest({'p': [mode, 'x']})
 
-    def test_exact_ecm_diagnostics(self):
+    @patch('builtins.print')
+    def test_exact_ecm_diagnostics(self, unused_print):
         import json
         rows = json.loads((r13.HERE / 'ecm-r13-files.json').read_bytes())
         self.assertEqual(r13.identity(rows), r13.ECM_TREE)
@@ -89,7 +90,7 @@ class Admission(unittest.TestCase):
         r13.prepared(self.root, pkg, True)
         with self.assertRaisesRegex(ValueError, 'prepare stamp'):
             r13.prepared(self.root, pkg, False)
-        for name in ('ecm.c.orig', 'ecm.c.rej', 'extra.c'):
+        for name in ('ecm.c.orig', 'ecm.c.rej', 'extra.c', '.dep_files'):
             extra = self.root / name
             extra.touch()
             with self.assertRaisesRegex(ValueError, 'projection'):
@@ -103,6 +104,11 @@ class Admission(unittest.TestCase):
         self.assertEqual(len(r13.prepared(self.root, pkg, False)[1]), 2)
         with self.assertRaisesRegex(ValueError, 'projection'):
             r13.prepared(self.root, pkg, True)
+        dep = self.root / '.dep_files'
+        dep.write_bytes(b'0' * 32 + b'\n')
+        with self.assertRaisesRegex(ValueError, 'formal tree'):
+            r13.prepared(self.root, pkg, False)
+        dep.unlink()
         date.write_bytes(b'2\n')
         with self.assertRaisesRegex(ValueError, 'version.date'):
             r13.prepared(self.root, pkg, False)

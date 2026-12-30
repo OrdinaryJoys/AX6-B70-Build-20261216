@@ -35,6 +35,7 @@ KERNEL_DIAGNOSTIC = ('python3 "$GITHUB_WORKSPACE/.github/scripts/diagnose-ax6-ke
                      '--output "' + EVIDENCE + 'kernel-inputs.json"')
 KERNEL_DIAGNOSTIC_TEST = 'python3 "$GITHUB_WORKSPACE/tests/test-ax6-kernel-input-diagnostics.py"'
 KERNEL_PREPARE = 'make target/linux/prepare V=s'
+ECM_PREPARE = 'make package/qca-nss/qca-nss-ecm/prepare V=s'
 HWSPINLOCK = 'python3 -IB ../.github/scripts/verify-ax6-hwspinlock.py'
 DESTINATIONS = {WIFI: 'wifi-nss-link-return', QCOM: 'qcom-mib-width',
                 N2H: 'nss-n2h-sysctl-errors', PBUF: 'pbuf-reload',
@@ -288,6 +289,11 @@ def validate(workflow):
     kernel_prepare_indices = [i for i, line in enumerate(lines) if line == KERNEL_PREPARE]
     require(len(kernel_prepare_indices) == 1, 'kernel: require one exact target preparation')
     kernel_prepare_index = kernel_prepare_indices[0]
+    require(lines.count(ECM_PREPARE) == 1 and
+            sum('qca-nss-ecm/prepare' in line for line in lines) == 1 and
+            kernel_prepare_index < lines.index(ECM_PREPARE) < spans['nss_dp_dir'][0] and
+            lines[lines.index(ECM_PREPARE) + 1].startswith("mapfile -d '' ecm_dscp_files "),
+            'ECM: one preparation before directional QoS, no re-entry')
     require(lines.count(HWSPINLOCK) == 1 and
             kernel_prepare_index < lines.index(HWSPINLOCK) < spans['backports_dir'][0],
             'kernel: require one exact prepared 1002 and fixture verification')
@@ -700,6 +706,11 @@ MUTATIONS['kernel_diagnostic_test_false_branch'] = lambda t: replace_once(
     '          if false; then\n          ' + KERNEL_DIAGNOSTIC_TEST + '\n          fi')
 MUTATIONS['kernel_prepare_removed'] = lambda t: replace_once(t, '          ' + KERNEL_PREPARE + '\n', '')
 MUTATIONS['kernel_prepare_echoed'] = lambda t: replace_once(t, KERNEL_PREPARE, 'echo "' + KERNEL_PREPARE + '"')
+MUTATIONS['ecm_prepare_removed'] = lambda t: replace_once(t, ECM_PREPARE, '')
+MUTATIONS['ecm_repeated_after_qos'] = lambda t: replace_once(
+    t, '          make package/feeds/packages/zerotier/prepare V=s',
+    '          ' + ECM_PREPARE + '\n          make package/feeds/packages/zerotier/prepare V=s')
+MUTATIONS['ecm_prepare_ambiguous'] = lambda t: replace_once(t, ECM_PREPARE, ECM_PREPARE + ' || true')
 MUTATIONS['package_umask_wrong'] = lambda t: replace_once(t, '          umask 022', '          umask 002')
 MUTATIONS['hwspinlock_removed'] = lambda t: replace_once(t, HWSPINLOCK, '')
 MUTATIONS['hwspinlock_swallowed'] = lambda t: replace_once(t, HWSPINLOCK, HWSPINLOCK + ' || true')

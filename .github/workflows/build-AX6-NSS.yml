@@ -1031,6 +1031,7 @@ jobs:
           python3 tests/test-ssdk-mib-errors.py "$ssdk_dir" | tee "$GITHUB_WORKSPACE/core-flow-evidence/ssdk.log"
           python3 tests/test-ssdk-mib-read-clear.py "$ssdk_dir" \
             --output "$GITHUB_WORKSPACE/core-flow-evidence/ssdk-read-clear"
+          # Prepare once before QoS. Re-entry under CONFIG_AUTOREBUILD creates .dep_files.
           make package/qca-nss/qca-nss-ecm/prepare V=s
           mapfile -d '' ecm_dscp_files < <(find build_dir -type f -path '*/qca-nss-ecm-*/ecm_classifier_dscp.c' -print0)
           test "${#ecm_dscp_files[@]}" -eq 1
@@ -1127,8 +1128,6 @@ jobs:
             test_candidate_only_cli.CandidateOnlyModes.test_candidate_without_explicit_mode_rejected \
             test_candidate_only_cli.CandidateOnlyModes.test_no_inputs_rejected
           python3 tests/test-nss-fraglist-accounting.py "$nss_drv_dir"
-          echo "=== qca-nss-ecm prepare (patch apply check) ==="
-          make package/qca-nss/qca-nss-ecm/prepare V=s
           echo "=== ZeroTier prepare (AX6 UDP buffer patch apply check) ==="
           make package/feeds/packages/zerotier/prepare V=s
           mapfile -d '' zerotier_dirs < <(
