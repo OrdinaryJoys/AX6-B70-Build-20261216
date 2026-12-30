@@ -32,7 +32,16 @@ class Controls(unittest.TestCase):
         block = build.split('      - name: Validate current MDIO and NSS command host subset (REV-02)\n')[1].split('\n      - name: ')[0]
         self.assertNotIn('if:', block)
         self.assertIn('--cc clang --sanitize --output core-flow-evidence/rev02', block)
-        self.assertIn('python3 -B tools/rev02/check.py --source-root openwrt', block)
+        lines = [s.strip().rstrip(chr(92)).strip() for s in block.splitlines()
+                 if s.strip() and not s.strip().startswith('#')]
+        self.assertEqual(lines, ['run: |', 'set -euo pipefail',
+                                 'python3 -B tools/rev02/test_check.py',
+                                 'python3 -B tools/rev02/test_r13.py',
+                                 'python3 -B tools/rev02/r13.py --source-root openwrt',
+                                 '--prepared openwrt/build_dir/target-aarch64_cortex-a53_musl/linux-qualcommax_ipq807x',
+                                 '--cc clang --sanitize --output core-flow-evidence/rev02'])
+        self.assertEqual(block.count(chr(92) + chr(10)), 2)
+        self.assertNotIn('--compiled-snapshot', block)
 
     def test_client_view(self):
         with tempfile.TemporaryDirectory() as tmp:

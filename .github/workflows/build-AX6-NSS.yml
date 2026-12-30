@@ -356,6 +356,8 @@ jobs:
           set -eo pipefail
           set -a
           # shellcheck source=.github/ax6-nss-lock.env
+          test "$BUILD_LOCK" = .github/ax6-nss-lock.env
+          python3 -IB .github/scripts/verify-ax6-r13.py inputs
           . "$BUILD_LOCK"
           set +a
           for name in \
@@ -594,6 +596,12 @@ jobs:
       - name: Load custom config and apply DIY
         run: |
           set -eo pipefail
+          test "$CONFIG_FILE" = AX6-IPQ/.config-stock
+          test "$EXTRA_CONFIG" = AX6-IPQ/nss-extra.config
+          python3 -IB .github/scripts/verify-ax6-r13.py inputs
+          test ! -e openwrt/version.date && test ! -L openwrt/version.date || exit 1
+          printf '%s\n' "$AX6_SOURCE_DATE_EPOCH" >openwrt/version.date
+          ( cd openwrt && test "$(scripts/get_source_date_epoch.sh)" = "$AX6_SOURCE_DATE_EPOCH" )
           # 用 cp 而非 mv,本地反复跑也不破仓
           # 先删除目标避免 cp -r 嵌套:若 openwrt/files 已存在,
           # cp -r AX6-IPQ/files openwrt/files 会变成 openwrt/files/files/
@@ -624,6 +632,7 @@ jobs:
           python3 .github/scripts/inject-openclash-history-lock.py check openwrt/package/luci-app-openclash/root/usr/share/openclash/openclash_history_get.sh
           # V1 injection contracts run immediately before the pinned V2 overlay in diy.sh.
           python3 -IB .github/scripts/verify-ax6-guard-v2.py staged openwrt
+          python3 -IB .github/scripts/verify-ax6-r13.py stage openwrt
           cmp AX6-IPQ/ax6-guard/Makefile openwrt/package/ax6-guard/Makefile
           cmp AX6-IPQ/ax6-guard/src/guard.c openwrt/package/ax6-guard/src/guard.c
           workers=openwrt/package/luci-app-openclash/root/usr/share/openclash
@@ -686,6 +695,7 @@ jobs:
           }
           set -a
           # shellcheck source=/dev/null
+          python3 -IB .github/scripts/verify-ax6-r13.py stage openwrt
           . "$metadata"
           set +a
           printf '%s\n' "$OPENCLASH_ACTUAL_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'
@@ -1152,7 +1162,8 @@ jobs:
           set -euo pipefail
           # Supplement only. Historical release blockers stay in force.
           python3 -B tools/rev02/test_check.py
-          python3 -B tools/rev02/check.py --source-root openwrt \
+          python3 -B tools/rev02/test_r13.py
+          python3 -B tools/rev02/r13.py --source-root openwrt \
             --prepared openwrt/build_dir/target-aarch64_cortex-a53_musl/linux-qualcommax_ipq807x \
             --cc clang --sanitize --output core-flow-evidence/rev02
 
@@ -1288,6 +1299,7 @@ jobs:
         run: |
           set -eo pipefail
           echo "$(nproc) thread compile"
+          python3 -IB ../.github/scripts/verify-ax6-r13.py stage "$PWD"
           bash ../.github/scripts/compile-ax6-with-evidence.sh "$(nproc)" ../build-evidence --once
 
       - name: Preserve kernel vmlinux link command (A53 erratum evidence)
@@ -2134,6 +2146,9 @@ jobs:
             echo "SOURCE_TRACKING_BRANCH=$SOURCE_TRACKING_BRANCH"
             echo "SOURCE_BASE_COMMIT=$SOURCE_BASE_COMMIT"
             echo "SOURCE_COMMIT=$SOURCE_COMMIT"
+            for pin in SOURCE_PATCHSET_ABSENT_SHA256 SOURCE_POST_DIY_SHA256 OFFLINE_ARCHIVES_SHA256 STOCK_CONFIG_SHA256 STOCK_EXTRA_SHA256 AX6_SOURCE_DATE_EPOCH OPENCLASH_CORE_ARCHIVE_SHA256_PIN; do
+              echo "$pin=${!pin}"
+            done
             echo "SOURCE_PATCHSET_MANIFEST_SHA256=$SOURCE_PATCHSET_MANIFEST_SHA256"
             echo "SOURCE_MAC80211_PKG_RELEASE=$SOURCE_MAC80211_PKG_RELEASE"
             echo "SOURCE_HOSTAPD_PKG_RELEASE=$SOURCE_HOSTAPD_PKG_RELEASE"

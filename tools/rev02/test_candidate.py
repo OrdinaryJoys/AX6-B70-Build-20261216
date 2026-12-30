@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import r13
 
 spec = importlib.util.spec_from_file_location('r5', Path(__file__).with_name('candidate.py'))
 r5 = importlib.util.module_from_spec(spec)
@@ -15,7 +16,10 @@ spec.loader.exec_module(r5)
 
 class Controls(unittest.TestCase):
     def setUp(self):
-        self.c, self.parent, self.rows = r5.policy()
+        # The historical admission function must reject the changed R13 lock.
+        with self.assertRaisesRegex(ValueError, r'content drift .*ax6-nss-lock\.env'):
+            r5.policy()
+        self.c, self.parent, self.rows = r13.policy()
         self.data = json.loads((r5.HERE / 'clients-r5.json').read_bytes())
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
