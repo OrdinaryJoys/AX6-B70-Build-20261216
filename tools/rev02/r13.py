@@ -80,6 +80,26 @@ def contract(source, c, frozen):
     return dict(locks=locks, packages=packages, source=pins, patches=patches, prepared=frozen['prepared'])
 
 
+def ecm_evidence(path, output):
+    """Retain per-file evidence even if the immutable admission check rejects."""
+    expected = json.loads(checked(HERE / 'ecm-r13-files.json'))
+    require(len(expected) == 177 and identity(expected) == ECM_TREE, 'ECM file manifest')
+    raw = inventory(path)
+    # Retain all metadata in the report. r5.prepared still checks both stamps,
+    # the date, sidecars, body count and the exact modes and file bytes.
+    meta = {k: v for k, v in raw.items() if k == 'version.date' or k.startswith('.prepared_')}
+    actual = {k: v for k, v in raw.items() if k not in meta}
+    changed = {k: dict(expected=expected.get(k), actual=actual.get(k))
+               for k in sorted(expected.keys() | actual.keys()) if expected.get(k) != actual.get(k)}
+    result = dict(files=len(actual), expected=ECM_TREE, actual=identity(actual),
+                  metadata=meta, differences=changed)
+    host.save(output, result)
+    print('ECM prepare', json.dumps(dict(files=len(actual), tree=result['actual'],
+                                        count=len(changed), first=list(changed.items())[:10]),
+                                    sort_keys=True), flush=True)
+    return result
+
+
 def prepared(path, pkg, projected):
     if not projected:
         return r5.prepared(path, pkg)
@@ -101,6 +121,8 @@ def admit(args, c, frozen, clients):
         selected = [p.name for p in args.prepared.iterdir() if p.name == name or p.name.startswith(name + '-')]
         require(selected == [pkg['dir']] and direct(args.prepared, pkg['dir']) == trees[name],
                 'prepared identity ' + name)
+        if name == ECM and not args.compiled_snapshot:
+            ecm_evidence(trees[name], args.output / 'ecm-prepare.json')
         rows, stamps = prepared(trees[name], pkg, args.compiled_snapshot)
         if name == r5.CLIENTS:
             require(rows == clients[1], 'clients27')

@@ -951,6 +951,7 @@ jobs:
           # A cold target prepare can clear KERNEL_BUILD_DIR. Do it before any
           # package under that root is prepared, never between its consumers.
           make target/linux/prepare V=s
+          umask 022
           sh tests/test-edma-correctness-prerequisites.sh
           sh tests/test-apcs-regmap-boundary.sh
           python3 -IB ../.github/scripts/verify-ax6-hwspinlock.py

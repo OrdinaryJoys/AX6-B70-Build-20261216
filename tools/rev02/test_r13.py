@@ -58,6 +58,28 @@ class Admission(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'source mode'):
                 r13.package_digest({'p': [mode, 'x']})
 
+    def test_exact_ecm_diagnostics(self):
+        import json
+        rows = json.loads((r13.HERE / 'ecm-r13-files.json').read_bytes())
+        self.assertEqual(r13.identity(rows), r13.ECM_TREE)
+        self.assertEqual(len(rows), 177)
+        body = dict(rows)
+        body['version.date'] = [0o644, 'x']
+        body['.prepared_dummy'] = [0o644, 'x']
+        with patch.object(r13, 'inventory', return_value=body):
+            record = r13.ecm_evidence(self.root, self.root / 'clean.json')
+            self.assertEqual(record['differences'], {})
+            self.assertEqual(len(record['metadata']), 2)
+            k = 'ecm_ax6_guard.c'
+            for i, value in enumerate(([0o664, rows[k][1]], [0o644, 'a' * 64], None)):
+                if value is None:
+                    body.pop(k)
+                else:
+                    body[k] = value
+                record = r13.ecm_evidence(self.root, self.root / f'{i}.json')
+                self.assertEqual(record['differences'], {k: dict(expected=rows[k], actual=value)})
+                self.assertNotEqual(record['actual'], r13.ECM_TREE)
+
     def test_prepare_and_projection_are_disjoint(self):
         p = self.root / 'ecm.c'
         p.write_bytes(b'fixture')

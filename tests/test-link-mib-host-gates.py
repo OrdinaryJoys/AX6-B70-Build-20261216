@@ -237,7 +237,7 @@ def recognize_command(line):
     if line == ('python3 tests/test-ssdk-mib-errors.py "$ssdk_dir" | tee "'
                 + EVIDENCE + 'ssdk.log"'):
         return
-    if line in (KERNEL_DIAGNOSTIC, KERNEL_DIAGNOSTIC_TEST, KERNEL_PREPARE, HWSPINLOCK):
+    if line in (KERNEL_DIAGNOSTIC, KERNEL_DIAGNOSTIC_TEST, KERNEL_PREPARE, HWSPINLOCK, 'umask 022'):
         return
     require('$(' not in line and '`' not in line, 'flow: command substitution')
     lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
@@ -291,6 +291,8 @@ def validate(workflow):
     require(lines.count(HWSPINLOCK) == 1 and
             kernel_prepare_index < lines.index(HWSPINLOCK) < spans['backports_dir'][0],
             'kernel: require one exact prepared 1002 and fixture verification')
+    require(lines[kernel_prepare_index + 1] == 'umask 022' and lines.count('umask 022') == 1,
+            'kernel: set one deterministic package creation mask')
     require(kernel_prepare_index == 1,
             'kernel: target preparation must precede all kernel-root package preparation')
     require(sum('diagnose-ax6-kernel-inputs.py' in line and not line.lstrip().startswith('#')
@@ -698,6 +700,7 @@ MUTATIONS['kernel_diagnostic_test_false_branch'] = lambda t: replace_once(
     '          if false; then\n          ' + KERNEL_DIAGNOSTIC_TEST + '\n          fi')
 MUTATIONS['kernel_prepare_removed'] = lambda t: replace_once(t, '          ' + KERNEL_PREPARE + '\n', '')
 MUTATIONS['kernel_prepare_echoed'] = lambda t: replace_once(t, KERNEL_PREPARE, 'echo "' + KERNEL_PREPARE + '"')
+MUTATIONS['package_umask_wrong'] = lambda t: replace_once(t, '          umask 022', '          umask 002')
 MUTATIONS['hwspinlock_removed'] = lambda t: replace_once(t, HWSPINLOCK, '')
 MUTATIONS['hwspinlock_swallowed'] = lambda t: replace_once(t, HWSPINLOCK, HWSPINLOCK + ' || true')
 MUTATIONS['hwspinlock_wrong_path'] = lambda t: replace_once(t, HWSPINLOCK, HWSPINLOCK + '.other')
