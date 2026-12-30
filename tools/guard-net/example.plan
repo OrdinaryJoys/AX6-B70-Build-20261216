@@ -1,0 +1,11 @@
+AX6NET1 1 up direct wan 192.0.2.130 2001:db8:8::2
+D admin admin active mg 02:00:00:00:00:01 192.0.2.18 2001:db8:1::2
+D studio work active pc 02:00:00:00:00:02 192.0.2.34 2001:db8:2::2
+D camera iot active iot 02:00:00:00:00:03 192.0.2.50 2001:db8:3::2
+D tablet guest active visitor 02:00:00:00:00:04 192.0.2.66 2001:db8:4::2
+D untrusted pending revoked new 02:00:00:00:00:05 192.0.2.82 2001:db8:5::2
+D member remote active remote 02:00:00:00:00:06 192.0.2.98 2001:db8:6::2
+D vault service active svc 02:00:00:00:00:07 192.0.2.114 2001:db8:7::2
+D speaker iot active iot 02:00:00:00:00:09 192.0.2.51 2001:db8:3::3
+B lega
+B legb

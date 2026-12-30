@@ -21,12 +21,30 @@ class PolicyProbeTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.bin = self.root / "bin"
         self.bin.mkdir()
+        # Keep the production hook absolute. Substitute the one audited
+        # call site in this temporary fixture, never contact a host service.
+        probe = HELPER.read_text()
+        call = "/usr/sbin/ax6-guard-event dns ||"
+        self.assertEqual(probe.count(call), 1)
+        probe = probe.replace(call, '"$TEST_EVENT" dns ||')
+        self.assertNotIn("/usr/sbin/ax6-guard-event", probe)
+        self.health = self.root / 'health'
+        self.health.write_text(probe)
+        event = self.write("guard-event", """[ "$*" = dns ] || exit 2
+echo dns >> "$EVENT_LOG"
+[ "${ISOLATION_OK:-1}" = 1 ]
+""")
+        # Model a connected WAN explicitly. The test host can be offline.
+        (self.root / "route").write_text("Iface Destination Gateway\nwan 00000000 010200C0\n")
         self.env = {
+            "PROC_ROUTE_FILE": str(self.root / "route"),
             "PATH": f"{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin",
             "STATE_FILE": str(self.root / "state"),
             "QUERY_LOG": str(self.root / "queries"),
             "RESTART_LOG": str(self.root / "restarts"),
             "LOGGER_LOG": str(self.root / "messages"),
+            "TEST_EVENT": str(event),
+            "EVENT_LOG": str(self.root / "events"),
             "QUERY_PID": str(self.root / "query.pid"),
             "STARTUP_GRACE": "0", "FAILURE_THRESHOLD": "3",
             "RESTART_COOLDOWN": "300", "QUERY_TIMEOUT": "1",
@@ -43,7 +61,8 @@ esac
         self.write("cut", 'echo "${TEST_UPTIME:-1000}"\n')
         self.write("logger", 'printf "%s\\n" "$*" >> "$LOGGER_LOG"\n')
         self.env["PROBE_BIN"] = str(self.write("probe", '''printf '%s %s\n' "$1" "$2" >> "$QUERY_LOG"
-[ "$2" != "${FAIL_NAME:-}" ]
+[ "$2" != "${FAIL_NAME:-}" ] ||
+    { [ "${RECOVERS_AFTER_RESTART:-0}" = 1 ] && [ -s "$RESTART_LOG" ]; }
 '''))
         self.env["OPENCLASH_INIT"] = str(self.write("openclash-init", '''printf '%s\n' "$*" >> "$RESTART_LOG"
 [ "${RESTART_OK:-1}" = 1 ]
@@ -57,7 +76,7 @@ esac
 
     def run_helper(self, mode="--once", **values):
         return subprocess.run(
-            ["/bin/sh", str(HELPER), mode], env={**self.env, **values},
+            ["/bin/sh", str(self.health), mode], env={**self.env, **values},
             text=True, capture_output=True, timeout=5,
         ).returncode
 
@@ -86,9 +105,48 @@ esac
         self.assertEqual(self.contents("state"), "")
         self.assertEqual(self.contents("restarts"), "")
 
+    def test_isolate_first_failure_even_before_restart_threshold(self):
+        self.assertEqual(self.run_helper(FAIL_NAME="openwrt.org"), 1)
+        self.assertEqual(self.contents("events"), "dns\n")
+        self.assertEqual(self.contents("restarts"), "")
+        self.assertEqual(self.run_helper(), 0)
+        self.assertEqual(self.contents("events"), "dns\n")
+        self.assertEqual(self.run_helper("--probe", FAIL_NAME="openwrt.org"), 1)
+        self.assertEqual(self.contents("events"), "dns\n")
+
+    def test_guard_failure_cannot_be_counted_as_recovery(self):
+        prior = "1234 500 2 0\n"
+        (self.root / "state").write_text(prior)
+        self.assertEqual(self.run_helper(
+            FAIL_NAME="services.googleapis.cn", ISOLATION_OK="0"), 1)
+        self.assertEqual(self.contents("events"), "dns\n")
+        self.assertIn("DNS isolation unconfirmed", self.contents("messages"))
+        self.assertEqual(self.contents("state"), prior)
+        self.assertEqual(self.contents("restarts"), "")
+        self.assertEqual(self.run_helper(FAIL_NAME="services.googleapis.cn", RECOVERS_AFTER_RESTART="1"), 0)
+        self.assertEqual(self.contents("events"), "dns\ndns\n")
+        self.assertEqual(self.contents("restarts"), "restart\n")
+
+    def test_successful_restart_without_dns_recovery_remains_failed(self):
+        (self.root / "state").write_text("1234 500 2 0\n")
+        self.assertEqual(self.run_helper(FAIL_NAME="services.googleapis.cn"), 1)
+        self.assertEqual(self.contents("events"), "dns\n")
+        self.assertEqual(self.contents("restarts"), "restart\n")
+        self.assertIn("DNS recovery pending", self.contents("messages"))
+        self.assertEqual(self.contents("queries").splitlines(), [
+            "7874 openwrt.org", "7874 services.googleapis.cn"
+        ] * 2)
+
+    def test_no_wan_does_not_restart(self):
+        (self.root / "route").write_text("Iface Destination Gateway\n")
+        (self.root / "state").write_text("1234 500 2 0\n")
+        self.assertEqual(self.run_helper(FAIL_NAME="services.googleapis.cn"), 1)
+        self.assertIn("WAN default route absent", self.contents("messages"))
+        self.assertEqual(self.contents("restarts"), "")
+
     def test_policy_failure_threshold_and_new_pid_cooldown(self):
         for expected in (1, 1, 0):
-            self.assertEqual(self.run_helper(FAIL_NAME="services.googleapis.cn"), expected)
+            self.assertEqual(self.run_helper(FAIL_NAME="services.googleapis.cn", RECOVERS_AFTER_RESTART="1"), expected)
         self.assertEqual(self.contents("restarts"), "restart\n")
         self.assertIn("services.googleapis.cn", self.contents("messages"))
         for now in (1010, 1011, 1012):

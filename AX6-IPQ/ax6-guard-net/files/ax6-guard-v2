@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/python3 -ISB -X no_debug_ranges /usr/lib/ax6-guard/runtime.py "$@"

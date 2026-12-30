@@ -1,0 +1,20 @@
+#!/bin/sh /etc/rc.common
+START=18
+STOP=10
+USE_PROCD=1
+# Never consume an old approval at boot. Starting after manual provisioning
+# is explicit, with no respawn or stale grant replay.
+boot() {
+    /usr/sbin/ax6-guard-event boot
+}
+start_service() {
+    [ -s /tmp/ax6-guard-v2/request ] || return 1
+    procd_open_instance lease
+    procd_set_param limits core="0 0" || exit 1
+    procd_set_param command /usr/sbin/ax6-guard-v2 monitor
+    procd_set_param stderr 1
+    procd_close_instance
+}
+stop_service() {
+    /usr/sbin/ax6-guard-event stop
+}

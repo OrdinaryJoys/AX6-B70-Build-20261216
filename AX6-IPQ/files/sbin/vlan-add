@@ -50,22 +50,65 @@ shift 3
 PORTS="${*:-lan1 lan2 lan3 lan4}"
 CONFIG_DIR="${VLAN_ADD_CONFIG_DIR:-/etc/config}"
 BACKUP_DIR=
+WORK=
+PUBLISHING=0
 SUCCESS=0
+umask 077
+
+# Only changed, verified copies from this transaction may be undone. Do not
+# revert another UCI user's delta or overwrite a subsequent administrator edit.
+check_file() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ -f "$2" ] || return 1
+    current=$(sha256sum "$1") || return 1
+    IFS= read -r saved < "$2" || return 1
+    [ "${current%% *}" = "${saved%% *}" ]
+}
+
+undo_one() {
+    file="$CONFIG_DIR/$1"
+    old="$BACKUP_DIR/$1"
+    check_file "$old" "$old.orig" || return 1
+    [ -f "$file" ] && [ ! -L "$file" ] || return 1
+    cmp -s "$file" "$old" && return 0
+    # A missing next file means its rename succeeded, even if a signal
+    # arrived just before the shell could observe the return status.
+    [ ! -e "$old.next" ] && check_file "$file" "$old.want" || return 1
+    cp -p "$old" "$old.restore" &&
+        cmp -s "$old" "$old.restore" && check_file "$file" "$old.want" &&
+        mv -f "$old.restore" "$file" && cmp -s "$file" "$old"
+}
 
 cleanup() {
     rc=$?
-    trap - EXIT HUP INT TERM
-    if [ -n "$BACKUP_DIR" ]; then
-        if [ "$SUCCESS" -ne 1 ]; then
-            for package in network firewall dhcp; do
-                cp "$BACKUP_DIR/$package" "$CONFIG_DIR/$package" 2>/dev/null || true
-                uci -q revert "$package" 2>/dev/null || true
-            done
+    trap - EXIT
+    trap '' HUP INT TERM
+    keep=0
+    if [ "$SUCCESS" -ne 1 ] && [ "$PUBLISHING" -eq 1 ]; then
+        for pkg in dhcp firewall network; do
+            undo_one "$pkg" || keep=1
+        done
+        if [ "$keep" -eq 1 ]; then
+            echo "error: incomplete rollback, backup retained in $BACKUP_DIR" >&2
+            rc=9
+        else
             echo "error: configuration failed; network, firewall and DHCP files were restored" >&2
         fi
-        rm -rf "$BACKUP_DIR"
     fi
+    if [ -n "$BACKUP_DIR" ] && [ "$keep" -eq 0 ]; then
+        rm -rf "$BACKUP_DIR" || { echo "error: transaction cleanup pending" >&2; rc=9; }
+    fi
+    [ -z "$WORK" ] || rm -rf "$WORK" || rc=9
     exit "$rc"
+}
+
+unchanged() {
+    [ -f "$CONFIG_DIR/$1" ] && [ ! -L "$CONFIG_DIR/$1" ] &&
+        cmp -s "$CONFIG_DIR/$1" "$WORK/old/$1" || return 1
+    pending=$(uci -q changes "$1") && [ -z "$pending" ]
+}
+
+staged() {
+    uci -q -c "$WORK/draft" -C "$WORK/empty" -t "$WORK/delta" "$@"
 }
 
 abort_signal() {
@@ -179,13 +222,21 @@ ranges_overlap() {
     [ "$1" -le "$4" ] && [ "$3" -le "$2" ]
 }
 
+# Serialize the preflight with the firmware's other network writers.
+exec 8>>"${AX6_NET_APPLY_LOCK_FILE:-/var/lock/ax6-net-apply.lock}" || exit 7
+flock -n 8 || { echo "error: network transaction unavailable" >&2; exit 7; }
+if [ -e "$CONFIG_DIR/.ax6-vlan.pending" ] || [ -L "$CONFIG_DIR/.ax6-vlan.pending" ]; then
+    echo "error: previous VLAN transaction requires recovery" >&2
+    exit 9
+fi
 # Do not mix this transaction with administrator changes already staged in UCI.
 for package in network firewall dhcp; do
-    [ -f "$CONFIG_DIR/$package" ] || {
+    [ -f "$CONFIG_DIR/$package" ] && [ ! -L "$CONFIG_DIR/$package" ] || {
         echo "error: missing UCI config file '$CONFIG_DIR/$package'" >&2
         exit 7
     }
-    if uci -q changes "$package" 2>/dev/null | grep -q .; then
+    pending=$(uci -q changes "$package" 2>/dev/null) || exit 7
+    if [ -n "$pending" ]; then
         echo "error: uncommitted UCI changes exist in '$package'; commit or revert them first" >&2
         exit 7
     fi
@@ -307,17 +358,17 @@ done
 echo "Adding VLAN $VID '$NAME' on:$PORT_LIST"
 echo "  br-$NAME → $IPADDR"
 
-# Back up all three UCI files before staging a single transaction.
-BACKUP_DIR=$(mktemp -d /tmp/vlan-add.XXXXXX) || {
-    echo "error: cannot create transaction backup" >&2
-    exit 8
-}
+# Nothing in the live directory is touched during backup or private commit.
+WORK=$(mktemp -d /tmp/vlan-add.XXXXXX) || exit 8
+mkdir "$WORK/old" "$WORK/draft" "$WORK/empty" "$WORK/delta" || exit 8
 for package in network firewall dhcp; do
-    cp "$CONFIG_DIR/$package" "$BACKUP_DIR/$package" || exit 8
+    cp -p "$CONFIG_DIR/$package" "$WORK/old/$package" && unchanged "$package" &&
+        cp -p "$WORK/old/$package" "$WORK/draft/$package" &&
+        cmp -s "$WORK/old/$package" "$WORK/draft/$package" || exit 8
 done
 
 # ---- (1) bridge device --------------------------------------------------
-uci -q batch <<EOF || exit 8
+cat >> "$WORK/spec" <<EOF || exit 8
 set network.br_$NAME=device
 set network.br_$NAME.type=bridge
 set network.br_$NAME.name=br-$NAME
@@ -325,11 +376,11 @@ set network.br_$NAME.bridge_empty=1
 EOF
 # shellcheck disable=SC2086 # PORT_LIST 故意不引号:用空格切分多个端口名
 for p in $PORT_LIST; do
-    uci -q add_list "network.br_$NAME.ports=$p" || exit 8
+    printf 'add_list network.br_%s.ports=%s\n' "$NAME" "$p" >> "$WORK/spec" || exit 8
 done
 
 # ---- (2) interface ------------------------------------------------------
-uci -q batch <<EOF || exit 8
+cat >> "$WORK/spec" <<EOF || exit 8
 set network.$NAME=interface
 set network.$NAME.proto=static
 set network.$NAME.device=br-$NAME
@@ -339,7 +390,7 @@ EOF
 
 # ---- (3) firewall zone + WAN forwarding --------------------------------
 # The new network may reach WAN, DHCP and DNS, but cannot administer the router.
-uci -q batch <<EOF || exit 8
+cat >> "$WORK/spec" <<EOF || exit 8
 set firewall.$NAME=zone
 set firewall.$NAME.name=$NAME
 set firewall.$NAME.input=REJECT
@@ -365,7 +416,7 @@ set firewall.${NAME}_dhcp.target=ACCEPT
 EOF
 
 # ---- (4) DHCP -----------------------------------------------------------
-uci -q batch <<EOF || exit 8
+cat >> "$WORK/spec" <<EOF || exit 8
 set dhcp.$NAME=dhcp
 set dhcp.$NAME.interface=$NAME
 set dhcp.$NAME.start=$DHCP_START
@@ -373,11 +424,47 @@ set dhcp.$NAME.limit=$DHCP_LIMIT
 set dhcp.$NAME.leasetime=12h
 EOF
 
-# Commit only after all packages have been staged successfully. The EXIT trap
-# restores every file if any commit fails.
-uci -q commit network || exit 8
-uci -q commit firewall || exit 8
-uci -q commit dhcp || exit 8
+# Commit and verify every requested field in a private UCI directory. Even
+# when batch reports success, never publish missing or reordered port data.
+staged batch < "$WORK/spec" || exit 8
+for package in network firewall dhcp; do
+    staged commit "$package" || exit 8
+    pending=$(staged changes "$package") && [ -z "$pending" ] || exit 8
+done
+while IFS=' ' read -r verb pair; do
+    case "$verb" in set|add_list) ;; *) exit 8 ;; esac
+    field=${pair%%=*}
+    case "$field" in
+        network.br_"$NAME".ports) continue ;;
+    esac
+    want=${pair#*=}
+    [ "$want" != "'tcp udp'" ] || want='tcp udp'
+    value=$(staged get "$field") && [ "$value" = "$want" ] || exit 8
+done < "$WORK/spec"
+ports=$(staged get "network.br_$NAME.ports") && [ "$ports" = "${PORT_LIST# }" ] || exit 8
+
+# Publication and compensation each replace a single file by same-FS rename.
+# The private directory survives interrupted publication and blocks re-entry.
+journal="$CONFIG_DIR/.ax6-vlan.pending"
+mkdir -m 0700 "$journal" || exit 9
+BACKUP_DIR=$journal
+for package in network firewall dhcp; do
+    old="$BACKUP_DIR/$package"
+    unchanged "$package" &&
+        cp -p "$WORK/old/$package" "$old" && cmp -s "$WORK/old/$package" "$old" &&
+        cp -p "$old" "$old.next" &&
+        cat "$WORK/draft/$package" > "$old.next" && cmp -s "$WORK/draft/$package" "$old.next" &&
+        sha256sum "$old" > "$old.orig" && sha256sum "$old.next" > "$old.want" || exit 8
+done
+PUBLISHING=1
+for package in network firewall dhcp; do
+    old="$BACKUP_DIR/$package"
+    unchanged "$package" && check_file "$old" "$old.orig" && check_file "$old.next" "$old.want" &&
+        mv -f "$old.next" "$CONFIG_DIR/$package" || exit 8
+done
+for package in network firewall dhcp; do
+    check_file "$CONFIG_DIR/$package" "$BACKUP_DIR/$package.want" || exit 8
+done
 SUCCESS=1
 
 cat <<EOF

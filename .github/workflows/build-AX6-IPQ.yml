@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
 
       - name: Free disk space
         uses: easimon/maximize-build-space@fc881a613ad2a34aca9c9624518214ebc21dfc0c  # v10
@@ -106,14 +108,17 @@ jobs:
           sh tests/test-openclash-dns-health.sh
           python3 tests/test-openclash-dns-scope.py
           openclash_init=openwrt/package/luci-app-openclash/root/etc/init.d/openclash
-          python3 .github/scripts/inject-openclash-dns-scope.py check "$openclash_init"
-          python3 tests/test-openclash-dns-scope.py "$openclash_init"
+          python3 .github/scripts/ax6-uhttpd-acl.py check openwrt/feeds/luci/applications/luci-app-uhttpd/root/usr/share/rpcd/acl.d/luci-app-uhttpd.json
+          python3 .github/scripts/inject-openclash-history-lock.py check openwrt/package/luci-app-openclash/root/usr/share/openclash/openclash_history_get.sh
+          # V1 injection contracts run immediately before the pinned V2 overlay in diy.sh.
+          python3 -IB .github/scripts/verify-ax6-guard-v2.py staged openwrt
+          cmp AX6-IPQ/ax6-guard/Makefile openwrt/package/ax6-guard/Makefile
+          cmp AX6-IPQ/ax6-guard/src/guard.c openwrt/package/ax6-guard/src/guard.c
+          workers=openwrt/package/luci-app-openclash/root/usr/share/openclash
+          bash -n "$workers/openclash.sh"
+          sh -n "$workers/openclash_watchdog.sh"
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$openclash_init"
-          python3 .github/scripts/inject-openclash-startup-reload-guards.py check "$openclash_init"
-          python3 .github/scripts/inject-openclash-apply-serialization.py check "$openclash_init"
-          python3 .github/scripts/inject-openclash-state-generation.py check "$openclash_init"
           python3 .github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py check "$openclash_init"
-          AX6-IPQ/scripts/check-openclash-runtime-contract.sh "$openclash_init"
           sh tests/test-openclash-v6-tun-reload-fix.sh
           sh tests/test-openclash-tun-policy-helper.sh
           sh tests/test-openclash-throw-cidr.sh
@@ -176,6 +181,15 @@ jobs:
         run: |
           set -eo pipefail
           make defconfig
+          grep -qx 'CONFIG_PACKAGE_ax6-guard=y' .config
+          grep -qx 'CONFIG_PACKAGE_ax6-guard-net=y' .config
+          python3 -IB "$GITHUB_WORKSPACE/AX6-IPQ/scripts/prepare-shell-privacy.py" configured .
+          for guard_pkg in python3-light python3-ctypes python3-uuid python3-openssl python3-logging \
+            nftables-json usign ubus dnsmasq-full luci-app-openclash; do
+            grep -qx "CONFIG_PACKAGE_${guard_pkg}=y" .config
+          done
+          grep -qx 'CONFIG_KERNEL_SECCOMP=y' .config
+          grep -qx 'CONFIG_KERNEL_SECCOMP_FILTER=y' .config
           # Genmini C2: FullCone must stay disabled. diy.sh strips firewall4's
           # +kmod-nft-fullcone DEPENDS before defconfig; fail if either returns.
           if grep -q '+kmod-nft-fullcone' package/network/config/firewall4/Makefile 2>/dev/null; then
@@ -267,18 +281,49 @@ jobs:
             image-verify/luci-openclash-defaults
           unsquashfs -cat "$rootfs" etc/init.d/openclash \
             > image-verify/openclash-init
-          .github/scripts/inject-openclash-rom-core-guard.sh check \
-            image-verify/openclash-init
-          AX6-IPQ/scripts/check-openclash-runtime-contract.sh \
-            image-verify/openclash-init
-          python3 .github/scripts/inject-openclash-dns-scope.py check \
-            image-verify/openclash-init
-          python3 tests/test-openclash-dns-scope.py image-verify/openclash-init
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check image-verify/openclash-init
-          python3 .github/scripts/inject-openclash-startup-reload-guards.py check image-verify/openclash-init
-          python3 .github/scripts/inject-openclash-apply-serialization.py check image-verify/openclash-init
-          python3 .github/scripts/inject-openclash-state-generation.py check image-verify/openclash-init
           python3 .github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py check image-verify/openclash-init
+          unsquashfs -cat "$rootfs" usr/share/rpcd/acl.d/luci-app-uhttpd.json > image-verify/uhttpd-acl.json
+          python3 .github/scripts/ax6-uhttpd-acl.py check image-verify/uhttpd-acl.json
+          for file in usr/share/firewall4/main.uc usr/sbin/ax6-openclash-fw-health usr/libexec/ax6-openclash-fw-check.uc; do
+            unsquashfs -cat "$rootfs" "$file" > "image-verify/${file##*/}"
+            cmp "AX6-IPQ/files/$file" "image-verify/${file##*/}"
+          done
+          unsquashfs -cat "$rootfs" usr/share/openclash/openclash_history_get.sh > image-verify/openclash-history
+          python3 .github/scripts/inject-openclash-history-lock.py check image-verify/openclash-history
+          workers=image-verify/openclash-workers
+          mkdir "$workers"
+          for script in openclash.sh openclash_watchdog.sh openclash_ps.sh openclash_update.sh \
+            openclash_core.sh openclash_chnroute.sh openclash_geo.sh openclash_lgbm.sh openclash_debug.sh; do
+            path="usr/share/openclash/$script"
+            awk -v path="squashfs-root/$path" '$NF == path { n++; if ($1 != "-rwxr-xr-x") bad=1 } END { exit (n != 1 || bad) }' \
+              image-verify/rootfs-files.txt
+            unsquashfs -cat "$rootfs" "$path" > "$workers/$script"
+          done
+          for part in usr/libexec/ax6-openclash-transaction etc/init.d/ax6-openclash-recover; do
+            awk -v p="squashfs-root/$part" '$NF==p {n++; if ($1!="-rwxr-xr-x") bad=1} END {exit (n!=1 || bad)}' image-verify/rootfs-files.txt
+            unsquashfs -cat "$rootfs" "$part" > "image-verify/${part##*/}"
+            cmp "AX6-IPQ/files/$part" "image-verify/${part##*/}"
+          done
+          grep -Eq 'squashfs-root/etc/rc\.d/S11ax6-openclash-recover -> \.\./init\.d/ax6-openclash-recover$' image-verify/rootfs-files.txt
+          bash -n image-verify/ax6-openclash-transaction
+          sh -n image-verify/ax6-openclash-recover
+          unsquashfs -lln "$rootfs" > image-verify/guard-owners.txt
+          for part in usr/libexec/ax6-openclash-review usr/libexec/ax6-guard-trust usr/sbin/ax6-guard; do
+            awk -v p="squashfs-root/$part" '$NF==p {n++; if ($1!="-rwx------" || $2!="0/0") bad=1} END {exit (n!=1 || bad)}' image-verify/guard-owners.txt
+            unsquashfs -cat "$rootfs" "$part" > "image-verify/${part##*/}"
+          done
+          cmp AX6-IPQ/files/usr/libexec/ax6-openclash-review image-verify/ax6-openclash-review
+          bash -n image-verify/ax6-openclash-review
+          cmp AX6-IPQ/files/usr/libexec/ax6-guard-trust image-verify/ax6-guard-trust
+          bash -n image-verify/ax6-guard-trust
+          for library in libc.so libgcc_s.so.1; do
+            unsquashfs -cat "$rootfs" "lib/$library" > "image-verify/guard-$library"
+          done
+          python3 -IB tools/guard/verify_image.py image-verify/ax6-guard openwrt/build_dir
+          python3 -IB .github/scripts/verify-ax6-guard-v2.py image openwrt "$rootfs"
+          bash -n "$workers/openclash.sh"
+          sh -n "$workers/openclash_watchdog.sh"
           sh -n image-verify/openclash-init
           # Scope is local DNS redirect ingress, not every proxy/WAN chain.
           unsquashfs -cat "$rootfs" etc/sysupgrade.conf \

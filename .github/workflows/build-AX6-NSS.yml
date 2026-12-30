@@ -15,12 +15,8 @@
 #     DRV29 anchor, AX6-30 / S2R-08). They are NOT counted as green gates and
 #     the allowlist in the policy step records the blocking reason; a release
 #     dispatch is blocked until those contracts are regenerated.
-#   * The two Release publish/cleanup steps are publishing actions, not checks;
-#     they stay disabled (no release authorization, permissions: contents: read).
-#   * actionlint reports [if-cond] for those four allowlisted disables; that is
-#     expected. The authoritative gate contract is the policy step, which fails
-#     on any OTHER disabled step, on a missing release check, or on
-#     continue-on-error. (Repo lint.yml itself is stale: AX6-11 / S5-09.)
+#   * This workflow has no remote debug, publication or cleanup steps.
+#     Only the two frozen checks above may remain disabled.
 name: Build OpenWRT for AX6-NSS
 
 on:
@@ -35,7 +31,7 @@ on:
           - stock     # 512MB/1GB RAM + SMEM layout; primary target is merged rootfs=0x06640000
           - expand    # 1GB RAM + 256MB NAND (HW-modded only) — DANGER if NAND <256MB
       ssh:
-        description: 'SSH debug connection'
+        description: 'Reserved input, must stay false. SSH debug is disabled.'
         required: false
         type: boolean
         default: false
@@ -105,6 +101,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
 
       - name: Enforce release-gate policy (no silently disabled check)
         run: |
@@ -113,7 +111,7 @@ jobs:
           # disabled step is only allowed through the explicit allowlist below,
           # which also requires the stated blocking reason in the comment block
           # immediately above it. This prevents a future dispatch from going
-          # green by re-adding `if: ${{ false }}` or `continue-on-error`.
+          # green by disabling a required check or allowing it to fail.
           python3 - <<'PY'
           import re
           import sys
@@ -130,14 +128,11 @@ jobs:
               # are NOT counted as green gates (S2R-08 / AX6-30).
               "Validate reviewed MDIO lifecycle source and host regressions": "BLOCKED",
               "Validate frozen NSS command input source and host regressions": "BLOCKED",
-              # Publishing actions, not checks: disabled until a release
-              # authorization also grants `permissions: contents: write`.
-              "Upload firmware to Release": "not a release-gating check",
-              "Delete old releases": "not a release-gating check",
           }
           required_checks = [
               "Validate immutable SSDK40 sanitizer controls (test-only prefix)",
               "Fast gate — NSS patch prepare (P0-D.6)",
+              "Validate current MDIO and NSS command host subset (REV-02)",
               "Regression assertions — 007/008, 012, 018/019 (P0-D.3-5)",
               "Validate installer scripts in the built rootfs (P0 install-path admission)",
               "Admit NSS kernel-module artifact identity (S3-08 artifact acceptance)",
@@ -378,7 +373,10 @@ jobs:
             VIDEO_FEED_URL VIDEO_FEED_COMMIT VIDEO_FEED_POLICY \
             ARGON_THEME_URL ARGON_THEME_COMMIT ARGON_THEME_VERSION \
             ARGON_CONFIG_URL ARGON_CONFIG_COMMIT \
-            OPENCLASH_URL OPENCLASH_REF \
+            OPENCLASH_URL OPENCLASH_REF OPENCLASH_CORE_COMMIT_PIN OPENCLASH_CORE_SHA256_PIN \
+            METACUBEXD_COMMIT_PIN METACUBEXD_ARCHIVE_SHA256_PIN OPENCLASH_CORE_ARCHIVE_SHA256_PIN \
+            SOURCE_PATCHSET_ABSENT_SHA256 SOURCE_POST_DIY_SHA256 OFFLINE_ARCHIVES_SHA256 \
+            STOCK_CONFIG_SHA256 STOCK_EXTRA_SHA256 AX6_SOURCE_DATE_EPOCH \
             SOURCE_MAC80211_PKG_RELEASE SOURCE_HOSTAPD_PKG_RELEASE SOURCE_QCA_NSS_DP_PKG_RELEASE SOURCE_QCA_NSS_DRV_PKG_RELEASE \
             SOURCE_QCA_NSS_ECM_PKG_RELEASE SOURCE_QCA_NSS_CLIENTS_PKG_RELEASE \
             SOURCE_QCA_MCS_PKG_RELEASE SOURCE_QCA_NSS_SSDK_PKG_RELEASE SOURCE_RPCD_PKG_RELEASE; do
@@ -420,7 +418,8 @@ jobs:
           git -C openwrt checkout --detach FETCH_HEAD
           test "$(git -C openwrt rev-parse HEAD)" = "$SOURCE_COMMIT"
           git -C openwrt fetch --depth 1 origin "$SOURCE_BASE_COMMIT"
-          .github/scripts/verify-ax6-source-patchset.sh openwrt "$GITHUB_WORKSPACE/.github/ax6-source-patchset.sha256" "$GITHUB_WORKSPACE/.github/ax6-source-patchset.absent" "$SOURCE_PATCHSET_MANIFEST_SHA256" "$SOURCE_BASE_COMMIT"
+          .github/scripts/verify-ax6-source-patchset.sh openwrt "$GITHUB_WORKSPACE/.github/ax6-source-patchset.sha256" "$GITHUB_WORKSPACE/.github/ax6-source-patchset.absent" "$SOURCE_PATCHSET_MANIFEST_SHA256" "$SOURCE_BASE_COMMIT" "$SOURCE_COMMIT"
+          printf '%s  %s\n' "$SOURCE_PATCHSET_ABSENT_SHA256" .github/ax6-source-patchset.absent | sha256sum -c -
           .github/scripts/verify-ax6-source-semantics.sh openwrt "$GITHUB_WORKSPACE/$BUILD_LOCK"
           sh .github/scripts/verify-ax6-dns-source.sh openwrt
           python3 openwrt/tests/test-download-cache.py
@@ -621,10 +620,15 @@ jobs:
           sh tests/test-openclash-dns-health.sh
           python3 tests/test-openclash-dns-scope.py
           openclash_init=openwrt/package/luci-app-openclash/root/etc/init.d/openclash
-          python3 .github/scripts/inject-openclash-dns-scope.py check "$openclash_init"
-          python3 tests/test-openclash-dns-scope.py "$openclash_init"
-          python3 .github/scripts/inject-openclash-proxy-scope.py check "$openclash_init"
-          python3 tests/test-openclash-proxy-scope.py "$openclash_init"
+          python3 .github/scripts/ax6-uhttpd-acl.py check openwrt/feeds/luci/applications/luci-app-uhttpd/root/usr/share/rpcd/acl.d/luci-app-uhttpd.json
+          python3 .github/scripts/inject-openclash-history-lock.py check openwrt/package/luci-app-openclash/root/usr/share/openclash/openclash_history_get.sh
+          # V1 injection contracts run immediately before the pinned V2 overlay in diy.sh.
+          python3 -IB .github/scripts/verify-ax6-guard-v2.py staged openwrt
+          cmp AX6-IPQ/ax6-guard/Makefile openwrt/package/ax6-guard/Makefile
+          cmp AX6-IPQ/ax6-guard/src/guard.c openwrt/package/ax6-guard/src/guard.c
+          workers=openwrt/package/luci-app-openclash/root/usr/share/openclash
+          bash -n "$workers/openclash.sh"
+          sh -n "$workers/openclash_watchdog.sh"
           sh tests/test-openclash-v6-tun-reload-fix.sh
           sh tests/test-openclash-tun-policy-helper.sh
           sh tests/test-openclash-throw-cidr.sh
@@ -636,11 +640,7 @@ jobs:
           sh tests/test-openclash-custom-firewall-rules.sh
           sh tests/test-ax6-net-apply-lock.sh
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$openclash_init"
-          python3 .github/scripts/inject-openclash-startup-reload-guards.py check "$openclash_init"
-          python3 .github/scripts/inject-openclash-apply-serialization.py check "$openclash_init"
-          python3 .github/scripts/inject-openclash-state-generation.py check "$openclash_init"
           python3 .github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py check "$openclash_init"
-          AX6-IPQ/scripts/check-openclash-runtime-contract.sh "$openclash_init"
 
       - name: Verify AX6 LAN ZeroTier bypass and cron/DNS runtime contracts
         run: |
@@ -722,18 +722,20 @@ jobs:
             echo "$name=${!name}" >> "$GITHUB_ENV"
           done
 
-      - name: SSH debug (manual trigger)
-        if: ${{ github.event.inputs.ssh == 'true' || github.event.inputs.ssh == true }}
-        uses: P3TERX/ssh2actions@71006b93bff498b020448ac10964f8a5d0f9f32c  # v1.0.0
-        env:
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-
       - name: Download package
         working-directory: ./openwrt
         run: |
           set -eo pipefail
           make defconfig 2>&1 | tee defconfig.log
+          grep -qx 'CONFIG_PACKAGE_ax6-guard=y' .config
+          grep -qx 'CONFIG_PACKAGE_ax6-guard-net=y' .config
+          python3 -IB "$GITHUB_WORKSPACE/AX6-IPQ/scripts/prepare-shell-privacy.py" configured .
+          for guard_pkg in python3-light python3-ctypes python3-uuid python3-openssl python3-logging \
+            nftables-json usign ubus dnsmasq-full luci-app-openclash; do
+            grep -qx "CONFIG_PACKAGE_${guard_pkg}=y" .config
+          done
+          grep -qx 'CONFIG_KERNEL_SECCOMP=y' .config
+          grep -qx 'CONFIG_KERNEL_SECCOMP_FILTER=y' .config
           if grep -q 'recursive dependency detected' defconfig.log; then
             echo "::error::Kconfig recursive dependency detected"
             exit 1
@@ -1145,6 +1147,15 @@ jobs:
           if-no-files-found: warn  # NSS preparation may not have started.
           retention-days: 14
         if: ${{ !cancelled() }}  # preserve host evidence even when the fast gate fails
+      - name: Validate current MDIO and NSS command host subset (REV-02)
+        run: |
+          set -euo pipefail
+          # Supplement only. Historical release blockers stay in force.
+          python3 -B tools/rev02/test_check.py
+          python3 -B tools/rev02/check.py --source-root openwrt \
+            --prepared openwrt/build_dir/target-aarch64_cortex-a53_musl/linux-qualcommax_ipq807x \
+            --cc clang --sanitize --output core-flow-evidence/rev02
+
       - name: Validate reviewed MDIO lifecycle source and host regressions
         working-directory: ./openwrt
         run: |
@@ -1426,20 +1437,49 @@ jobs:
             image-verify/luci-openclash-defaults
           unsquashfs -cat "$rootfs" etc/init.d/openclash \
             > image-verify/openclash-init
-          .github/scripts/inject-openclash-rom-core-guard.sh check \
-            image-verify/openclash-init
-          AX6-IPQ/scripts/check-openclash-runtime-contract.sh \
-            image-verify/openclash-init
-          python3 .github/scripts/inject-openclash-dns-scope.py check \
-            image-verify/openclash-init
-          python3 tests/test-openclash-dns-scope.py image-verify/openclash-init
-          python3 .github/scripts/inject-openclash-proxy-scope.py check image-verify/openclash-init
-          python3 tests/test-openclash-proxy-scope.py image-verify/openclash-init
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check image-verify/openclash-init
-          python3 .github/scripts/inject-openclash-startup-reload-guards.py check image-verify/openclash-init
-          python3 .github/scripts/inject-openclash-apply-serialization.py check image-verify/openclash-init
-          python3 .github/scripts/inject-openclash-state-generation.py check image-verify/openclash-init
           python3 .github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py check image-verify/openclash-init
+          unsquashfs -cat "$rootfs" usr/share/rpcd/acl.d/luci-app-uhttpd.json > image-verify/uhttpd-acl.json
+          python3 .github/scripts/ax6-uhttpd-acl.py check image-verify/uhttpd-acl.json
+          for file in usr/share/firewall4/main.uc; do
+            unsquashfs -cat "$rootfs" "$file" > "image-verify/${file##*/}"
+            cmp "AX6-IPQ/files/$file" "image-verify/${file##*/}"
+          done
+          unsquashfs -cat "$rootfs" usr/share/openclash/openclash_history_get.sh > image-verify/openclash-history
+          python3 .github/scripts/inject-openclash-history-lock.py check image-verify/openclash-history
+          workers=image-verify/openclash-workers
+          mkdir "$workers"
+          for script in openclash.sh openclash_watchdog.sh openclash_ps.sh openclash_update.sh \
+            openclash_core.sh openclash_chnroute.sh openclash_geo.sh openclash_lgbm.sh openclash_debug.sh; do
+            path="usr/share/openclash/$script"
+            awk -v path="squashfs-root/$path" '$NF == path { n++; if ($1 != "-rwxr-xr-x") bad=1 } END { exit (n != 1 || bad) }' \
+              image-verify/rootfs-files.txt
+            unsquashfs -cat "$rootfs" "$path" > "$workers/$script"
+          done
+          for part in usr/libexec/ax6-openclash-transaction etc/init.d/ax6-openclash-recover; do
+            awk -v p="squashfs-root/$part" '$NF==p {n++; if ($1!="-rwxr-xr-x") bad=1} END {exit (n!=1 || bad)}' image-verify/rootfs-files.txt
+            unsquashfs -cat "$rootfs" "$part" > "image-verify/${part##*/}"
+            cmp "AX6-IPQ/files/$part" "image-verify/${part##*/}"
+          done
+          grep -Eq 'squashfs-root/etc/rc\.d/S11ax6-openclash-recover -> \.\./init\.d/ax6-openclash-recover$' image-verify/rootfs-files.txt
+          bash -n image-verify/ax6-openclash-transaction
+          sh -n image-verify/ax6-openclash-recover
+          unsquashfs -lln "$rootfs" > image-verify/guard-owners.txt
+          for part in usr/libexec/ax6-openclash-review usr/libexec/ax6-guard-trust usr/sbin/ax6-guard; do
+            awk -v p="squashfs-root/$part" '$NF==p {n++; if ($1!="-rwx------" || $2!="0/0") bad=1} END {exit (n!=1 || bad)}' image-verify/guard-owners.txt
+            unsquashfs -cat "$rootfs" "$part" > "image-verify/${part##*/}"
+          done
+          cmp AX6-IPQ/files/usr/libexec/ax6-openclash-review image-verify/ax6-openclash-review
+          bash -n image-verify/ax6-openclash-review
+          cmp AX6-IPQ/files/usr/libexec/ax6-guard-trust image-verify/ax6-guard-trust
+          bash -n image-verify/ax6-guard-trust
+          for library in libc.so libgcc_s.so.1; do
+            unsquashfs -cat "$rootfs" "lib/$library" > "image-verify/guard-$library"
+          done
+          python3 -IB tools/guard/verify_image.py image-verify/ax6-guard openwrt/build_dir
+          python3 -IB .github/scripts/verify-ax6-guard-v2.py image openwrt "$rootfs"
+          bash -n "$workers/openclash.sh"
+          sh -n "$workers/openclash_watchdog.sh"
           sh -n image-verify/openclash-init
           unsquashfs -cat "$rootfs" usr/libexec/ax6-openclash-lan-scope \
             > image-verify/proxy-lan-scope
@@ -2332,83 +2372,11 @@ jobs:
           compression-level: 0
           retention-days: 90
 
-      - name: Upload firmware to Release
-        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd  # v1.21.0
-        with:
-          tag: AX6_NSS_${{ env.VARIANT_TAG }}_${{ env.CURRENT_DATE }}
-          commit: ${{ github.sha }}
-          artifacts: |
-            upload/upgrade/*
-            upload/kmod/*
-          allowUpdates: false
-          prerelease: true
-          makeLatest: false
-          token: ${{ secrets.GITHUB_TOKEN }}
-          body: |
-            基于 OrdinaryJoys/immortalwrt-nss(VIKINGYFY 上游 + 本仓修复)构建,带满血 NSS。
-
-            ## 🚨 硬件变体:${{ env.VARIANT_TAG }}
-
-            **必须确认你的硬件再刷,否则可能变砖**:
-
-            | 变体 | 适用 | 风险 |
-            |---|---|---|
-            | STOCK | 1GB RAM + 128MB NAND,SMEM/custom U-Boot 合并布局 | 必须看到单 `rootfs=06640000`;不适用于原厂双槽 |
-            | EXPAND | 1GB RAM + 256MB NAND(已硬件改 NAND)| 高(分区表会写死) |
-
-            **布局不明确时不要刷写任何变体**。
-            Release 仅提供正常升级使用的 `sysupgrade.bin`。`factory.ubi` 和
-            initramfs ITB 只在 Actions 的独立 RECOVERY artifact 中提供,不能用于
-            LuCI 正常升级,也不能当作 sysupgrade 镜像直接写入 NAND。
-            刷 EXPAND 前必须确认:
-            1. 已用烙铁/热风枪换过 NAND 颗粒
-            2. SSH 进入设备 `cat /proc/mtd`，确认名为 `rootfs` 的分区大小 ≥ 0x0C000000
-
-            ## 默认登录
-            - 管理 IP: 192.168.5.1
-            - 用户: root
-            - 密码: **首次登录请用 SSH 通过 `passwd` 设置,或 LuCI Web 设置**
-
-            ## NSS 相关
-            - 默认开启 NSS,不要再去防火墙打开软件/硬件 flow offload
-            - 运行 `nss-check -v` 验证 NSS 模块、参数和服务状态
-            - 主动流量测试后检查 NSS accelerated count (详见 HARDWARE.md)
-
-            ## 变砖恢复(应急)
-            - 仅适用于已确认的 custom U-Boot: 物理 reset 长按进入 fastboot
-            - 通过 USB-TTL 串口(115200 8N1)进 u-boot
-            - 恢复操作必须使用事先备份并与当前 MIBIB/分区布局匹配的镜像
-            - 不要把 `sysupgrade.bin`、`factory.ubi` 或 initramfs ITB 当作通用 raw NAND 镜像
-            - 详见 AX6-IPQ/HARDWARE.md,未确认分区表前不要执行擦写
-
-        # Publishing action, not a release-gating check: disabled in this
-        # authorization round (no release/publish dispatch; the workflow
-        # permissions are contents: read). Enabling requires an explicit
-        # release authorization and a permissions change, not a gate fix.
-        if: ${{ false }}
-      - name: Delete old releases
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -eo pipefail
-          gh release list --limit 100 --json tagName --jq \
-            '.[] | select(.tagName | startswith("AX6_NSS_STOCK_")) | .tagName' |
-          tail -n +11 |
-          while IFS= read -r tag; do
-            [ -n "$tag" ] || continue
-            echo "Deleting old release and tag: $tag"
-            gh release delete "$tag" --yes --cleanup-tag
-          done
-        # Publishing cleanup, not a release-gating check; intentionally
-        # disabled (see the Release publish step above).
-        if: ${{ false }}
-
   tools:
     if: ${{ inputs.tools_only }}
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
       - name: Install cross compiler
         run: |
           sudo apt-get update
@@ -2417,6 +2385,8 @@ jobs:
         run: |
           set -euo pipefail
           curl -fL --retry 3 -o /tmp/kexec-tools.tar.xz https://cdn.kernel.org/pub/linux/utils/kernel/kexec/kexec-tools-2.0.28.tar.xz
+          # kernel.org kexec/sha256sums.asc, kexec-tools-2.0.28.tar.xz
+          echo 'd2f0ef872f39e2fe4b1b01feb62b0001383207239b9f8041f98a95564161d053  /tmp/kexec-tools.tar.xz' | sha256sum --check --strict -
           tar -xJf /tmp/kexec-tools.tar.xz -C /tmp
           cd /tmp/kexec-tools-2.0.28
           ./configure --host=aarch64-linux-gnu --without-zlib --without-xen --without-lzma
@@ -2432,7 +2402,8 @@ jobs:
           aarch64-linux-gnu-strip build/sbin/kexec
           cp build/sbin/kexec /tmp/kexec-aarch64
           aarch64-linux-gnu-readelf -h /tmp/kexec-aarch64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: kexec-tools-aarch64
           path: /tmp/kexec-aarch64
+          if-no-files-found: error

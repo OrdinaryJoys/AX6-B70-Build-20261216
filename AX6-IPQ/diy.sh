@@ -6,6 +6,8 @@ REPO_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 
 # Reject unsupported source variants before cloning or downloading packages.
 sh "$REPO_ROOT/.github/scripts/verify-ax6-dns-source.sh" "$PWD"
+# U-18: patch the package input itself, including builds with no overlay.
+python3 "$REPO_ROOT/.github/scripts/ax6-uhttpd-acl.py" apply feeds/luci/applications/luci-app-uhttpd/root/usr/share/rpcd/acl.d/luci-app-uhttpd.json
 # B83: source-tree curl 8.24 override replaces the packages-feed curl. Remove
 # any installed feed curl path so Kconfig does not see duplicate curl definitions.
 for curl_feed in package/feeds/packages/curl package/feeds/packages/net/curl; do
@@ -36,17 +38,6 @@ clone_locked() {
     echo "[diy.sh] locked source mismatch for $destination" >&2
     exit 2
   }
-}
-
-resolve_branch_commit() {
-  repo="$1"
-  branch="$2"
-  commit=$(git ls-remote "$repo" "refs/heads/$branch" | awk 'NR == 1 { print $1 }')
-  printf '%s\n' "$commit" | grep -Eq '^[0-9a-f]{40}$' || {
-    echo "[diy.sh] Unable to resolve $repo branch $branch" >&2
-    return 1
-  }
-  printf '%s\n' "$commit"
 }
 
 clone_locked "$ARGON_THEME_URL" "$ARGON_THEME_COMMIT" package/luci-theme-argon
@@ -82,6 +73,7 @@ fi
 
 # Update this selected daemon only; leave the compatibility feed and UCI/fw4 policy intact.
 python3 "$REPO_ROOT/AX6-IPQ/scripts/apply-miniupnpd-update.py" feeds/packages
+python3 -IB "$REPO_ROOT/AX6-IPQ/scripts/prepare-diagnostics.py" .
 
 # ZeroTier explicitly requests its UDP socket buffer, so changing the global
 # rmem_default cannot fix receive-queue overflow. Install an AX6-scoped package
@@ -105,6 +97,32 @@ if grep -q '^CONFIG_PACKAGE_zerotier=y' .config 2>/dev/null; then
     exit 2
   }
   echo "[diy.sh] Installed AX6 ZeroTier 4 MiB UDP socket-buffer patch"
+  zt_patch=101-ax6-preserve-tap-aliases.patch
+  zt_file="$REPO_ROOT/AX6-IPQ/package-patches/zerotier/$zt_patch"
+  zt_make="$ZEROTIER_PACKAGE/Makefile"
+  zt_orig=11ac0be8ed94325a46894f32037e6d5a6646b509b566fc5a138558d6ab088d62
+  zt_next=81caa25fc6b29f3a316539d4de1e3d61d7bbbd634a32b26f4e3d5ddec1440f65
+  printf '%s  %s\n' 992456635bf6f512234239d666266cc855ef8faca58df91014390183bd618e63 "$zt_file" | sha256sum -c -
+  if [ "$(sha256sum "$zt_make" | cut -d' ' -f1)" = "$zt_orig" ]; then
+    sed -i -e 's/^PKG_RELEASE:=1$/PKG_RELEASE:=3/' -e 's/^  DEPENDS:=+libpthread/  DEPENDS:=+ucode +ucode-mod-fs +libpthread/' "$zt_make"
+  fi
+  printf '%s  %s\n' "$zt_next" "$zt_make" | sha256sum -c -
+  install_zt_service() {
+    local target="$ZEROTIER_PACKAGE/files/$1"
+    local src="$REPO_ROOT/AX6-IPQ/$2"
+    [ -f "$src" ] && [ ! -L "$src" ] || exit 2
+    printf '%s  %s\n' "$4" "$src" | sha256sum -c -
+    [ -f "$target" ] && [ ! -L "$target" ] || exit 2
+    if [ "$(sha256sum "$target" | cut -d' ' -f1)" = "$3" ]; then
+      install -m 0755 "$src" "$target"
+    fi
+    printf '%s  %s\n' "$4" "$target" | sha256sum -c -
+    [ -x "$target" ] || exit 2
+  }
+  install_zt_service etc/init.d/zerotier package-patches/zerotier/ax6-zerotier.init 689a554cfab9d634e1bf968deae76828d9d94b84abe0ba979317656ad4e57d4a 415b5554aa88fbd1279ad16ef2059fe2a3bda557b652f9aa001d419de413098a
+  install_zt_service usr/bin/zerotier-fw4 files/usr/bin/zerotier-fw4 43ff33155bd2dec0635ca7ac2fb71c16de1896c84d4c29e330e475a8b7308126 cdcf00fa78015462dcc222ddf7f94a959976e6c9153eb18fab20ad6fa3f9c809
+  cp "$zt_file" "$ZEROTIER_PACKAGE/patches/$zt_patch"
+  echo "[diy.sh] Locked ZeroTier TAP address rollover and cache refresh"
 fi
 
 # Argon: 侧边栏 brand 字号从 1.8rem 调整为 1.7rem
@@ -115,18 +133,23 @@ sed -i 's/font-size: 1.8rem/font-size: 1.7rem/' package/luci-theme-argon/htdocs/
 # gh-pages UI moved between H02 and H02b, so pin only that UI to H02 provenance.
 METACUBEXD_COMMIT_PIN="${METACUBEXD_COMMIT_PIN:-12412b3534fb9c17ab6bff2c541f0b06fe2b2af3}"
 METACUBEXD_ARCHIVE_SHA256_PIN="${METACUBEXD_ARCHIVE_SHA256_PIN:-ae7db53f9195130d5ab6ee74906596bb5faaea769b67978d70da023df3895027}"
-OPENCLASH_CORE_COMMIT=$(resolve_branch_commit "$OPENCLASH_URL" core)
+for rev in "$OPENCLASH_REF" "$OPENCLASH_CORE_COMMIT_PIN" "$METACUBEXD_COMMIT_PIN"; do
+  [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || { echo "Unpinned external source" >&2; exit 2; }
+done
+OPENCLASH_CORE_COMMIT="$OPENCLASH_CORE_COMMIT_PIN"
 CORE_URL="https://raw.githubusercontent.com/vernesong/OpenClash/${OPENCLASH_CORE_COMMIT}/master/meta/clash-linux-arm64.tar.gz"
 CORE_DEST="files/etc/openclash/core"
 mkdir -p "$CORE_DEST"
 echo "[diy.sh] Downloading OpenClash Meta core..."
 curl -fsSL --retry 3 --retry-delay 10 -o /tmp/clash_core.tar.gz "$CORE_URL"
+printf '%s  %s\n' "$OPENCLASH_CORE_ARCHIVE_SHA256_PIN" /tmp/clash_core.tar.gz | sha256sum -c -
 tar tzf /tmp/clash_core.tar.gz | grep -Fqx 'clash' || {
   echo "[diy.sh] OpenClash Meta archive does not contain the expected clash binary" >&2
   exit 2
 }
 tar xzf /tmp/clash_core.tar.gz -C "$CORE_DEST/" clash
 mv "$CORE_DEST/clash" "$CORE_DEST/clash_meta"
+printf '%s  %s\n' "$OPENCLASH_CORE_SHA256_PIN" "$CORE_DEST/clash_meta" | sha256sum -c -
 chmod +x "$CORE_DEST/clash_meta"
 readelf -h "$CORE_DEST/clash_meta" 2>/dev/null | grep -Eq '^  Machine:[[:space:]]+AArch64$' || {
   echo "[diy.sh] OpenClash Meta core is not an AArch64 ELF binary" >&2
@@ -154,6 +177,7 @@ extract_dir="/tmp/${name}_extract"
 mkdir -p "$DASH_DIR"
 echo "[diy.sh] Downloading $name dashboard at $commit..."
 curl -fsSL --retry 3 --retry-delay 10 -o "$archive" "$url"
+printf '%s  %s\n' "$METACUBEXD_ARCHIVE_SHA256_PIN" "$archive" | sha256sum -c -
 if unzip -Z1 "$archive" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
   echo "[diy.sh] Unsafe path in $name dashboard archive" >&2
   exit 2
@@ -180,11 +204,9 @@ METACUBEXD_ARCHIVE_SHA256=$(sha256sum "$archive" | awk '{print $1}')
 rm -rf "$extract_dir" "$archive"
 echo "[diy.sh] $name dashboard installed"
 
-# Track the official OpenClash branch without pinning a plugin version in the
-# repository. Resolve it once per build, then fetch that immutable commit so a
-# moving branch cannot mix two plugin revisions within one artifact.
+# The revision is an immutable Git object in the reviewed build lock.
 rm -rf package/feeds/luci/luci-app-openclash
-OPENCLASH_RESOLVED_COMMIT=$(resolve_branch_commit "$OPENCLASH_URL" "${OPENCLASH_REF:-master}")
+OPENCLASH_RESOLVED_COMMIT="$OPENCLASH_REF"
 clone_locked "$OPENCLASH_URL" "$OPENCLASH_RESOLVED_COMMIT" package/luci-app-openclash-source
 OPENCLASH_ACTUAL_COMMIT=$(git -C package/luci-app-openclash-source rev-parse HEAD)
 [ "$OPENCLASH_ACTUAL_COMMIT" = "$OPENCLASH_RESOLVED_COMMIT" ] || {
@@ -204,6 +226,7 @@ if [ -e "$ZASHBOARD_DIR" ]; then
   exit 2
 fi
 echo "[diy.sh] Removed upstream OpenClash zashboard dashboard (C2)"
+python3 -IB "$REPO_ROOT/AX6-IPQ/scripts/prepare-dashboard.py" stage
 "$REPO_ROOT/.github/scripts/enforce-openclash-keep-policy.sh" apply \
   package/luci-app-openclash/root/etc/uci-defaults/luci-openclash
 "$REPO_ROOT/.github/scripts/inject-openclash-zerotier-hook.sh" \
@@ -230,6 +253,18 @@ python3 "$REPO_ROOT/.github/scripts/inject-openclash-rt09-rt13-upstream-fixes.py
   package/luci-app-openclash/root/etc/init.d/openclash
 "$REPO_ROOT/.github/scripts/inject-openclash-pf04-watchdog-guard.sh" \
   package/luci-app-openclash/root/usr/share/openclash/openclash_watchdog.sh
+python3 "$REPO_ROOT/.github/scripts/inject-openclash-history-lock.py" apply \
+  package/luci-app-openclash/root/usr/share/openclash/openclash_history_get.sh
+python3 "$REPO_ROOT/.github/scripts/inject-openclash-subscription.py" apply \
+  package/luci-app-openclash/root/usr/share/openclash/openclash.sh
+# The cooperative watchdog requires PF-04. The job registry checks the
+# subscriber's admission and cleanup anchors before patching its peers.
+python3 "$REPO_ROOT/.github/scripts/inject-openclash-subscription.py" apply-watchdog \
+  package/luci-app-openclash/root/usr/share/openclash/openclash_watchdog.sh
+python3 "$REPO_ROOT/.github/scripts/inject-openclash-task-lock.py" apply \
+  package/luci-app-openclash/root/usr/share/openclash
+python3 "$REPO_ROOT/.github/scripts/inject-openclash-debug.py" apply package/luci-app-openclash/root/usr/share/openclash/openclash_debug.sh
+python3 "$REPO_ROOT/.github/scripts/inject-openclash-plugin-luci.py" apply package/luci-app-openclash
 "$REPO_ROOT/AX6-IPQ/scripts/check-openclash-runtime-contract.sh" \
   package/luci-app-openclash/root/etc/init.d/openclash
 printf '%s\n' "$OPENCLASH_ACTUAL_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || {
@@ -375,6 +410,20 @@ if [ -f "$TEMPLATE" ]; then
   echo "[diy.sh] Branding changed to Redmi AX6 in release template"
 fi
 
+# AX6 guard is compiled by the selected OpenWrt target toolchain.
+test -f .config
+test ! -L package/ax6-guard
+if [ -e package/ax6-guard ]; then
+  diff -r --no-dereference "$SCRIPT_DIR/ax6-guard" package/ax6-guard
+else
+  cp -R "$SCRIPT_DIR/ax6-guard" package/ax6-guard
+fi
+guard_config=$(mktemp .config.guard.XXXXXX)
+sed '/^CONFIG_PACKAGE_ax6-guard=/d; /^# CONFIG_PACKAGE_ax6-guard is not set$/d' .config > "$guard_config"
+mv "$guard_config" .config
+printf '\nCONFIG_PACKAGE_ax6-guard=y\n' >> .config
+chmod 700 ./files/usr/libexec/ax6-openclash-review ./files/usr/libexec/ax6-guard-trust
+
 for dir in ./files/etc/uci-defaults ./files/etc/init.d ./files/sbin ./files/usr/sbin ./files/etc/hotplug.d; do
   [ -d "$dir" ] || continue
   find "$dir" -type f -exec chmod +x {} +
@@ -384,6 +433,8 @@ done
 # IRQ/RPS 自动策略由上游 qualcommax 脚本统一管理;
 # /usr/sbin/ax6-irq-affinity 保留为手动基准测试工具,不在启动或 WiFi hotplug 时覆盖上游。
 mkdir -p ./files/etc/rc.d
+chmod 755 ./files/usr/libexec/ax6-openclash-transaction ./files/etc/init.d/ax6-openclash-recover
+( cd ./files/etc/rc.d && ln -sf ../init.d/ax6-openclash-recover S11ax6-openclash-recover )
 ( cd ./files/etc/rc.d && ln -sf ../init.d/ax6-boot-guard S12ax6-boot-guard 2>/dev/null )
 ( cd ./files/etc/rc.d && ln -sf ../init.d/ax6-wifi-regdom S10ax6-wifi-regdom 2>/dev/null )
 ( cd ./files/etc/rc.d && ln -sf ../init.d/ax6-zerotier-reconcile S91ax6-zerotier-reconcile 2>/dev/null )
@@ -403,3 +454,38 @@ if [ -f "$PLUGINS_JSON" ]; then
         echo "[diy.sh] Removed empty Plugins menu entry"
     fi
 fi
+
+# Ruby 4.0.2 installs BigDecimal and PStore as bundled gems.
+# Fail before packaging on an unknown feed, recipe or result.
+ruby_make=feeds/packages/lang/ruby/Makefile
+ruby_fix="$SCRIPT_DIR/package-patches/ruby/001-bundled-gem-file-lists.patch"
+test -f "$ruby_make" && test ! -L "$ruby_make" || exit 1
+printf '%s  %s\n' 1b203e874045e9ab10e7c4f34d3c5c2e7d59e8cab2c29234d4dd81bf8def2dc9 "$ruby_fix" | sha256sum -c -
+printf '%s  %s\n' 413d28c7ef3dae1c042ba71dfa694782540c98070f27b6111ab80b8a40cb1597 "$ruby_make" | sha256sum -c -
+patch -f -F0 -p1 < "$ruby_fix"
+chmod 0644 "$ruby_make"
+printf '%s  %s\n' b6eaa0c636a083b6a6d25aef86960586023c4c00913639ad3fccd8e57ac757f6 "$ruby_make" | sha256sum -c -
+
+# GLib 2.88.1 must not start a fallback Git fetch during Meson configure.
+glib_make=feeds/packages/libs/glib2/Makefile
+glib_fix="$SCRIPT_DIR/package-patches/glib2/001-disable-optional-downloads.patch"
+test -f "$glib_make" && test ! -L "$glib_make" || exit 1
+printf '%s  %s\n' 74e6837e881bc46be567e1622aa7a1d3c214356f1bdf767cb567c767af8f1333 "$glib_fix" | sha256sum -c -
+printf '%s  %s\n' f7f03051c66f60bd587d14e0c04b6b31410fd08b5c3f157a220a430ba91677c0 "$glib_make" | sha256sum -c -
+patch -f -F0 -p1 < "$glib_fix"
+chmod 0644 "$glib_make"
+printf '%s  %s\n' 7a0a5fe11b77618f7db06737ffe44c47ddea40646af61962b6717a5ba2ada15c "$glib_make" | sha256sum -c -
+
+# Stage after all pinned upstream and local OpenClash transformations.
+# Fail if any reviewed preimage changed. Never silently switch an upstream core.
+python3 -IB "$SCRIPT_DIR/scripts/prepare-rootfs-layout.py" arm64512
+python3 -IB "$SCRIPT_DIR/scripts/prepare-shell-privacy.py" apply .
+python3 -IB "$REPO_ROOT/.github/scripts/verify-ax6-guard-v2.py" pre .
+python3 -IB "$REPO_ROOT/tools/guard-net/stage.py"
+test ! -L .config
+sed -i '/^CONFIG_PACKAGE_ax6-guard-net=/d; /^# CONFIG_PACKAGE_ax6-guard-net is not set$/d' .config
+printf '\nCONFIG_PACKAGE_ax6-guard-net=y\n' >> .config
+for guarded_file in sbin/fw4 usr/sbin/ax6-openclash-dns-health usr/sbin/ax6-openclash-fw-health usr/libexec/ax6-openclash-transaction; do
+    cmp "$SCRIPT_DIR/files/$guarded_file" "./files/$guarded_file"
+    chmod 0755 "./files/$guarded_file"
+done

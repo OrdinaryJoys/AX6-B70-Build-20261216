@@ -75,10 +75,10 @@ fi
 grep -Fq '( ax6_close_fd_if_open 8; ax6_close_fd_if_open 9; ax6_close_fd_if_open 1000; /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" ) &' "$TMP/target"
 
 # Idempotent apply is byte-identical; anchors removed/changed fail check.
-sha1=$(shasum -a 256 "$TMP/target" | awk '{print $1}')
+test -s "$TMP/target"
+cp "$TMP/target" "$TMP/original"
 python3 "$INJ" apply "$TMP/target" >/dev/null
-sha2=$(shasum -a 256 "$TMP/target" | awk '{print $1}')
-[ "$sha1" = "$sha2" ] || { echo 'RT-09/13 apply is not idempotent' >&2; exit 1; }
+cmp -s "$TMP/original" "$TMP/target" || { echo 'RT-09/13 apply is not idempotent' >&2; exit 1; }
 
 sed '/AX6 RT-13/d' "$TMP/target" > "$TMP/drift-fd"
 if python3 "$INJ" check "$TMP/drift-fd" >/dev/null 2>&1; then

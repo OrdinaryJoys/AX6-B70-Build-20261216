@@ -1,0 +1,19 @@
+--- a/variables.c
++++ b/variables.c
+@@ -651,12 +651,10 @@
+      do if the variable had just been set.  Do this only in the case
+      that we are remembering commands on the history list. */
+   if (remember_on_history)
+-    {
+-      name = bash_default_histfile ();
+-
+-      set_if_not ("HISTFILE", name);
+-      free (name);
+-    }
++    /* AX6: use the interactive list only. Do not adopt a history file
++       from the login environment or auto-create one in the home directory.
++       An explicit later shell assignment is still under operator control. */
++    bind_variable ("HISTFILE", "", 0);
+ #endif /* HISTORY */
+ 
+   /* Seed the random number generators. */

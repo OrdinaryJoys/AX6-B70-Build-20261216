@@ -8,7 +8,6 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
       - name: Install cross compiler
         run: |
           sudo apt-get update
@@ -17,6 +16,8 @@ jobs:
         run: |
           set -euo pipefail
           curl -fL --retry 3 -o /tmp/kexec-tools.tar.xz https://cdn.kernel.org/pub/linux/utils/kernel/kexec/kexec-tools-2.0.28.tar.xz
+          # kernel.org kexec/sha256sums.asc, kexec-tools-2.0.28.tar.xz
+          echo 'd2f0ef872f39e2fe4b1b01feb62b0001383207239b9f8041f98a95564161d053  /tmp/kexec-tools.tar.xz' | sha256sum --check --strict -
           tar -xJf /tmp/kexec-tools.tar.xz -C /tmp
           cd /tmp/kexec-tools-2.0.28
           ./configure --host=aarch64-linux-gnu --without-zlib --without-xen --without-lzma
@@ -26,7 +27,8 @@ jobs:
           aarch64-linux-gnu-strip build/sbin/kexec
           cp build/sbin/kexec /tmp/kexec-aarch64
           aarch64-linux-gnu-readelf -h /tmp/kexec-aarch64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
           name: kexec-tools-aarch64
           path: /tmp/kexec-aarch64
+          if-no-files-found: error

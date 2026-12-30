@@ -145,6 +145,10 @@ health_once() {
 		return 0
 	fi
 
+	# First verified failure revokes access. Retain the restart debounce.
+	if [ "$DRY_RUN" -eq 0 ]; then
+		/usr/sbin/ax6-guard-event dns || { log_error "DNS isolation unconfirmed"; return 1; }
+	fi
 	failures=$((STATE_FAILURES + 1))
 	write_state "$core_pid" "$STATE_FIRST_SEEN" "$failures" "$STATE_LAST_RESTART"
 	if [ "$failures" -lt "$FAILURE_THRESHOLD" ]; then
@@ -174,6 +178,9 @@ health_once() {
 		log_error "OpenClash restart command failed"
 		return 1
 	}
+	# A successful restart request alone is insufficient evidence.
+	openclash_dns_owner && probe_dns || { log_error "DNS recovery pending"; return 1; }
+	log_notice "DNS probes recovered; Guard still requires fresh approval"
 	return 0
 }
 

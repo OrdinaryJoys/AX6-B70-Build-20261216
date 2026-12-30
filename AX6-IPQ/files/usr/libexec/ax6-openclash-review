@@ -1,0 +1,350 @@
+#!/bin/bash -p
+# Local, root-only, read-only. Never convert a retained review into admission.
+# An optional receipt.bound cross-checks local records; it is NOT a signature.
+exec 2>/dev/null
+set +x
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exec -c /bin/bash -p -c 'source /usr/libexec/ax6-openclash-review "$@"' ax6-review "$@"
+fi
+set -uo pipefail
+unset GLOBIGNORE CDPATH
+IFS=$' \t\n'
+LC_ALL=C
+shopt -s nullglob dotglob
+if [[ $EUID != 0 || $UID != 0 || $# -gt 1 || ( $# == 1 && $1 != inspect ) ]]; then
+    printf 'REFUSED\n'
+    exit 64
+fi
+
+root=/etc/ax6-openclash-transaction
+work=$root/review
+legacy=/rom/etc/ax6-openclash-update.pub
+key=$legacy
+db=/usr/lib/opkg/status
+list=/usr/lib/opkg/info/luci-app-openclash.list
+inventory=e7d4ae0ecac80373d5e0e5e0ea4f562cdd57dd6bd73855479a4a7d3f18af3128
+
+# Run only fixed firmware utilities, with an empty exported environment.
+bb() ( exec -c /bin/busybox "$@" )
+signature() ( exec -c /usr/bin/usign -V -p "$key" -m "$work/plan" -x "$work/plan.sig" )
+absent() { [[ ! -e $1 && ! -L $1 ]]; }
+no_links() {
+    local item=$1
+    while [[ -n $item ]]; do
+        [[ ! -L $item ]] || return 1
+        item=${item%/*}
+    done
+}
+directory() {
+    [[ -d $1 ]] && no_links "$1" &&
+        bb ls -ldn "$1" | bb awk '$1=="drwx------" && $3==0 && $4==0 {n++} END {exit n!=1}'
+}
+# Metadata arguments are policy constants, never supplied by the caller.
+regular() {
+    local line mode links uid gid bytes
+    [[ -f $1 ]] && no_links "$1" || return 1
+    line=$(bb ls -ldn "$1") || return 1
+    read -r mode links uid gid bytes _ <<< "$line"
+    [[ $links:$uid:$gid == 1:0:0 && $bytes =~ ^[0-9]{1,12}$ ]] || return 1
+    (( bytes <= $2 )) || return 1
+    case "$mode:${3:-data}" in
+        -r--------:public|-rw-------:public|-rw-r--r--:public) ;;
+        -rw-------:private|-rw-------:data|-rw-r--r--:data|-rwx------:data|-rwxr-xr-x:data) ;;
+        *) return 1 ;;
+    esac
+}
+hash() {
+    local line
+    line=$(bb sha256sum) || return 1
+    [[ $line =~ ^([0-9a-f]{64})\ \ -$ ]] || return 1
+    printf '%s\n' "${BASH_REMATCH[1]}"
+}
+# Reuse only the approved, fixed local trust selector. FD 4 remains held.
+# The caller rejects both an unavailable selector and noncanonical output.
+rotated() {
+    ! absent /rom/etc/ax6-guard-authority.pub || ! absent /rom/etc/ax6-guard-witness.pub ||
+        ! absent "$root/trust" || ! absent "$root/trust.head"
+}
+choose() ( exec -c /usr/libexec/ax6-guard-trust select )
+trusted_dirs() {
+    bb ls -ldn "$@" | bb awk -v wanted="$#" '
+        $1 !~ /^d/ || length($1)!=10 || substr($1,6,1)=="w" || substr($1,9,1)=="w" || $3!=0 {bad=1}
+        END {exit (bad || NR!=wanted)}'
+}
+# A missing review directory cannot cancel a retained failure receipt.
+# Pending markers are informational snapshots; never clear them here.
+no_review() {
+    local jobs=/var/run/ax6-openclash-jobs marker
+    if ! absent "$root/result"; then
+        regular "$root/result" 128 private
+        read -r schema tx phase prior next rest < "$root/result"
+        [[ $schema == v1 && $tx =~ ^[a-f0-9]{32}$ && $prior =~ $version && $next =~ $version ]]
+        case "$phase" in
+            committed|committed-stopped|rolled-back|rolled-back-stopped|unchanged|unchanged-stopped) ;;
+            *) return 1 ;;
+        esac
+        printf 'v1 %s %s %s %s\n' "$tx" "$phase" "$prior" "$next" | bb cmp -s - "$root/result"
+    fi
+    for marker in /tmp/lock/openclash_subs.pending{,.failed}; do
+        if ! absent "$marker"; then printf 'pending'; return; fi
+    done
+    # On the target ROM /var normally names /tmp.
+    if [[ -L /var ]]; then
+        if [[ ! /var -ef /tmp ]]; then printf 'pending'; return; fi
+        jobs=/tmp/run/ax6-openclash-jobs
+    fi
+    if ! no_links "$jobs"; then printf 'pending'; return; fi
+    if ! absent "$jobs/state"; then
+        if ! regular "$jobs/state" 256 ||
+           ! printf 'ax6-v1 %s idle absent 0 -\nend\n' "$(< /proc/sys/kernel/random/boot_id)" |
+             bb cmp -s - "$jobs/state"; then
+            printf 'pending'; return
+        fi
+    fi
+    printf 'absent'
+}
+# Do not use opkg status: that would acquire/create/remove its own lock.
+installed_side() {
+    regular "$db" 4194304 && regular "$list" 65536 || return 1
+    # opkg may create a zero-length RAM status file even with no RAM installs.
+    no_links /tmp/usr/lib/opkg/status || return 1
+    absent /tmp/usr/lib/opkg/status || regular /tmp/usr/lib/opkg/status 0 || return 1
+    local observed
+    observed=$(bb sort "$list" | hash) || return 1
+    [[ $observed == "$inventory" ]] || return 1
+    bb awk -v a="$before" -v b="$after" '
+        !NF {mine=0; next}
+        $1=="Package:" {mine=($2=="luci-app-openclash"); if(mine){count++; if(NF!=2)bad=1}}
+        $1=="Status:" && $4=="unpacked" {bad=1}
+        mine && $1=="Version:" {versions++; ver=$2; if(NF!=2)bad=1}
+        mine && $1=="Status:" {status++; if(NF!=4 || $2!="install" || ($3!="ok" && $3!="user") || $4!="installed")bad=1}
+        END {
+            if(bad || count!=1 || versions!=1 || status!=1) exit 1
+            if("v" ver=="v" a) print "old"
+            else if("v" ver=="v" b) print "new"
+            else exit 1
+        }' "$db"
+}
+
+# All output from this function is captured. Only fixed labels escape the caller.
+inspect() {
+    local item plan_sha keep_sha schema tx phase prior next before after old_ipk new_ipk footprint rest
+    local kind mode old new file expected i=0 drift=0 bound=0 side value actual line
+    local version='^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,5}$' sha='^[0-9a-f]{64}$'
+    local -a paths=() plan=() records=() files=() modes=() sums_old=() sums_new=() entries=()
+    local saved=5 dir key_sha sig_sha n attr links uid gid size
+    local -a live=() live_sums=() defaults=()
+    local -A parents=()
+    trusted_dirs / /etc
+    no_links "$root"
+    if absent "$root"; then
+        if rotated; then return 1; fi
+        no_review
+        return
+    fi
+    directory "$root"
+    regular "$root/lock" 0 private
+    exec 4<"$root/lock"
+    if ! bb flock -n 4; then printf 'busy'; return; fi
+    [[ /proc/self/fd/4 -ef $root/lock ]]
+    for item in state state.next bundle result.next; do absent "$root/$item"; done
+    if rotated; then
+        trusted_dirs /rom /rom/etc /usr /usr/libexec /usr/sbin
+        ( exec -c /usr/sbin/ax6-guard secrets ) </dev/null >/dev/null
+        key=$(choose)
+        [[ $key =~ ^/etc/ax6-openclash-transaction/trust/([1-9]|[12][0-9]|3[0-2])/publisher\.pub$ ]]
+        trusted_dirs "$root/trust" "${key%/*}"
+    fi
+    if absent "$work"; then
+        if [[ $key != "$legacy" ]]; then
+            regular "$key" 4096 public
+            actual=$(choose | hash)
+            [[ $actual == "$(printf '%s\n' "$key" | hash)" ]]
+        fi
+        no_review
+        return
+    fi
+    directory "$work"
+    trusted_dirs /rom /rom/etc /usr /usr/lib /usr/lib/opkg /usr/lib/opkg/info
+    regular "$key" 4096 public
+    key_sha=$(hash < "$key")
+    regular "$work/plan" 131072 private
+    regular "$work/plan.sig" 4096 private
+    regular "$work/old.ipk" 50331648 private
+    regular "$work/keep" 16384 private
+    regular "$work/keep.sha" 65 private
+    regular "$root/result" 128 private
+    sig_sha=$(hash < "$work/plan.sig")
+    plan_sha=$(hash < "$work/plan")
+    keep_sha=$(hash < "$work/keep")
+    signature >/dev/null
+    printf '%s\n' "$keep_sha" | bb cmp -s - "$work/keep.sha"
+    read -r schema tx phase prior next rest < "$root/result"
+    [[ $schema == v1 && $phase == start-unconfirmed && $tx =~ ^[a-f0-9]{32}$ && $prior =~ $version && $next =~ $version ]]
+    printf 'v1 %s start-unconfirmed %s %s\n' "$tx" "$prior" "$next" | bb cmp -s - "$root/result"
+    if ! absent "$work/receipt.bound"; then
+        regular "$work/receipt.bound" 166 private
+        printf 'v1 %s %s %s\n' "$tx" "$plan_sha" "$keep_sha" | bb cmp -s - "$work/receipt.bound"
+        bound=1
+    fi
+    {
+        read -r schema before after old_ipk new_ipk footprint rest
+        [[ $schema == AX6-IPK-1 && $before == "$prior" && $after == "$next" && $old_ipk =~ $sha && $new_ipk =~ $sha && $footprint =~ ^[1-9][0-9]{0,7}$ ]]
+        bb awk -v a="$before" -v b="$after" 'BEGIN {
+            split(a,x,"[.]"); split(b,y,"[.]")
+            for(i=1; i<=3; i++) if(x[i]+0!=y[i]+0) exit !(x[i]+0<y[i]+0)
+            exit 1
+        }'
+        plan+=("AX6-IPK-1 $before $after $old_ipk $new_ipk $footprint")
+        while read -r kind mode old new file rest; do
+            [[ $old =~ $sha && $new =~ $sha && $mode =~ ^(644|755)$ && $file =~ ^/[A-Za-z0-9_./+@-]+$ ]]
+            plan+=("$kind $mode $old $new $file")
+            paths+=("$file")
+        done
+    } < "$work/plan"
+    [[ ${#paths[@]} == 200 && $(printf '%s\n' "${paths[@]}" | hash) == "$inventory" ]]
+    printf '%s\n' "${plan[@]}" | bb cmp -s - "$work/plan"
+    # Only inspect the full, fixed, signed inventory, never arbitrary paths.
+    for file in "${paths[@]}"; do
+        dir=${file%/*}
+        while [[ -n $dir ]]; do
+            if [[ -d $dir || -L $dir ]]; then
+                parents["$dir"]=1
+            elif ! absent "$dir"; then
+                return 1
+            fi
+            dir=${dir%/*}
+        done
+    done
+    trusted_dirs "${!parents[@]}"
+    [[ $(hash < "$work/old.ipk") == "$old_ipk" ]]
+    side=$(installed_side)
+    [[ $side == old || $side == new ]]
+    for line in "${plan[@]:1}"; do
+        read -r kind mode old new file <<< "$line"
+        no_links "$file"
+        case "$kind:$file" in
+            check:/etc/init.d/openclash|check:/usr/*|check:/www/*)
+                [[ -f $file ]]
+                files+=("$file")
+                modes+=("$mode $file")
+                sums_old+=("$old  $file")
+                sums_new+=("$new  $file") ;;
+            keep:/etc/openclash/*|keep:/etc/config/openclash|keep:/etc/uci-defaults/luci-openclash)
+                i=$((i+1))
+                read -r value actual <&5
+                [[ $actual == "$file" ]]
+                records+=("$value $file")
+                if [[ $file == /etc/config/openclash && $bound == 1 ]]; then [[ $value =~ $sha ]]; fi
+                if [[ $value == missing ]]; then
+                    if ! absent "$file"; then
+                        if [[ $file == /etc/config/openclash ]]; then regular "$file" 50331648 private; fi
+                        drift=1
+                    fi
+                    continue
+                elif [[ $value == default-* ]]; then
+                    [[ $value == "default-$old" && $old == "$new" ]]
+                    expected=$old
+                else
+                    [[ $value =~ $sha ]]
+                    if [[ $file == /etc/config/openclash ]]; then
+                        regular "$work/user.$i" 50331648 private
+                    else
+                        regular "$work/user.$i" 50331648
+                    fi
+                    [[ $(hash < "$work/user.$i") == "$value" ]]
+                    saved=$((saved+1))
+                    expected=$value
+                fi
+                if absent "$file"; then drift=1; continue; fi
+                [[ -f $file ]]
+                live+=("$file")
+                defaults+=("${value%%-*}")
+                live_sums+=("$expected  $file") ;;
+            *) return 1 ;;
+        esac
+    done 5< "$work/keep"
+    # Batch only canonical, whitespace-free paths from the pinned inventory.
+    # Validate all modes and sizes before hashing any of the live user files.
+    if (( ${#live[@]} )); then
+        actual=$(bb ls -ldn "${live[@]}")
+        n=0
+        while read -r attr links uid gid size rest; do
+            file=${live[n]}
+            [[ ${rest##* } == "$file" && $links:$uid:$gid == 1:0:0 && $size =~ ^[0-9]{1,12}$ ]]
+            (( size <= 50331648 ))
+            if [[ $file == /etc/config/openclash ]]; then
+                [[ $attr == -rw------- ]]
+            elif [[ ${defaults[n]} == default ]]; then
+                [[ $attr == -rw-r--r-- ]]
+            else
+                [[ $attr == -rw------- || $attr == -rw-r--r-- || $attr == -rwx------ || $attr == -rwxr-xr-x ]]
+            fi
+            n=$((n+1))
+        done <<< "$actual"
+        (( n == ${#live[@]} ))
+        actual=$(bb sha256sum "${live[@]}")
+        printf -v expected '%s\n' "${live_sums[@]}"
+        [[ $actual == "${expected%$'\n'}" ]] || drift=1
+    fi
+    entries=("$work"/*)
+    [[ ${#entries[@]} == "$((saved+bound))" && ${#files[@]} == 174 && $i == 26 ]]
+    printf '%s\n' "${records[@]}" | bb cmp -s - "$work/keep"
+    actual=$(bb ls -ldn "${files[@]}" | bb awk '
+        $2!=1 || $3!=0 || $4!=0 {exit 1}
+        {print $1=="-rwxr-xr-x"?"755":($1=="-rw-r--r--"?"644":"bad"), $NF}
+    ' | hash)
+    [[ $(printf '%s\n' "${modes[@]}" | hash) == "$actual" ]]
+    if [[ $side == old ]]; then
+        printf '%s\n' "${sums_old[@]}" | bb sha256sum -c - >/dev/null
+    else
+        printf '%s\n' "${sums_new[@]}" | bb sha256sum -c - >/dev/null
+    fi
+    # Reject publication, trust or ownership changes observed during hashing.
+    # The plugin lock does not serialize unrelated privileged writers.
+    [[ /proc/self/fd/4 -ef $root/lock ]]
+    for item in state state.next bundle result.next; do absent "$root/$item"; done
+    regular "$root/result" 128 private
+    printf 'v1 %s start-unconfirmed %s %s\n' "$tx" "$prior" "$next" | bb cmp -s - "$root/result"
+    if (( bound )); then
+        regular "$work/receipt.bound" 166 private
+        printf 'v1 %s %s %s\n' "$tx" "$plan_sha" "$keep_sha" | bb cmp -s - "$work/receipt.bound"
+    else
+        absent "$work/receipt.bound"
+    fi
+    regular "$work/plan" 131072 private
+    regular "$work/plan.sig" 4096 private
+    regular "$work/keep" 16384 private
+    regular "$work/keep.sha" 65 private
+    printf '%s\n' "$keep_sha" | bb cmp -s - "$work/keep.sha"
+    [[ $(hash < "$work/plan") == "$plan_sha" && $(hash < "$work/keep") == "$keep_sha" ]]
+    [[ $(hash < "$work/plan.sig") == "$sig_sha" ]]
+    if [[ $key == "$legacy" ]]; then
+        ! rotated || return 1
+    else
+        rotated
+        actual=$(choose | hash)
+        [[ $actual == "$(printf '%s\n' "$key" | hash)" ]]
+    fi
+    regular "$key" 4096 public
+    [[ $(hash < "$key") == "$key_sha" ]]
+    [[ /proc/self/fd/4 -ef $root/lock ]]
+    if (( !bound )); then printf 'unbound'
+    elif (( drift )); then printf 'drift'
+    else printf '%s' "$side"
+    fi
+}
+# Do not run inspect as a conditional. Bash would suppress errexit inside it.
+verdict=$(set -e; inspect)
+code=$?
+if (( code != 0 )); then verdict=invalid; fi
+case "$verdict" in
+    absent) printf 'NO_REVIEW\n'; exit 0 ;;
+    pending) printf 'PENDING_HOLD\n'; exit 6 ;;
+    busy) printf 'BUSY_HOLD\n'; exit 75 ;;
+    old) printf 'MATCH_OLD_HOLD\n'; exit 3 ;;
+    new) printf 'MATCH_NEW_HOLD\n'; exit 3 ;;
+    drift) printf 'LIVE_DRIFT_HOLD\n'; exit 4 ;;
+    unbound) printf 'UNBOUND_HOLD\n'; exit 5 ;;
+    *) printf 'INVALID_HOLD\n'; exit 1 ;;
+esac

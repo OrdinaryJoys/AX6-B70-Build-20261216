@@ -1,0 +1,8 @@
+--- a/feeds/packages/libs/glib2/Makefile
++++ b/feeds/packages/libs/glib2/Makefile
+@@ -126,1 +126,4 @@
+-COMP_ARGS+=-Dlibelf=disabled
++COMP_ARGS+=-Dlibelf=disabled
++# Keep the host and target builds offline. Bundled subprojects remain usable.
++COMP_ARGS+=-Dsysprof=disabled
++COMP_ARGS+=--wrap-mode=nodownload

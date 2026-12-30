@@ -72,6 +72,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+        with:
+          persist-credentials: false
 
       - name: Refresh APT index (bounded)
         timeout-minutes: 4
@@ -89,6 +91,9 @@ jobs:
             -o Acquire::Retries=2 -o Acquire::http::Timeout=20 \
             -o Acquire::https::Timeout=20 install -y \
             busybox device-tree-compiler shellcheck yamllint libjson-c-dev pkg-config iproute2 kmod nftables cmake python3-venv python3-yaml zstd
+
+      - name: Verify offline CI boundary
+        run: /usr/bin/python3 -IB tools/ci_boundary/check.py
 
       - name: Install hash-verified host-only ELF parser
         timeout-minutes: 3
@@ -127,6 +132,13 @@ jobs:
           tar -xzf "$actionlint_dir/$actionlint_asset" -C "$actionlint_dir" actionlint
           sudo install -m 0755 "$actionlint_dir/actionlint" /usr/local/bin/actionlint
           test "$(actionlint -version | sed -n '1p')" = 1.7.0
+
+      - name: Verify AX6 Guard V2 packaging and both build gates
+        run: |
+          set -euo pipefail
+          python3 -IB .github/scripts/verify-ax6-guard-v2.py lint
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -fsyntax-only AX6-IPQ/ax6-guard-net/src/guard-net.c
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -fsyntax-only tools/guard-net/procd/guard-exec.c
 
       - name: Shellcheck (errors only block)
         run: |
@@ -295,6 +307,8 @@ jobs:
           echo "AX6_TEST_UCODE=$RUNNER_TEMP/ax6-ucode-build/ucode -L $RUNNER_TEMP/ax6-ucode-build/*.so" >> "$GITHUB_ENV"
           AX6_TEST_UCODE="$RUNNER_TEMP/ax6-ucode-build/ucode -L $RUNNER_TEMP/ax6-ucode-build/*.so" \
             AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-fw-health.py
+          AX6_TEST_UCODE="$RUNNER_TEMP/ax6-ucode-build/ucode" \
+            AX6_TEST_SHELL='busybox ash' python3 tests/test-ax6-fw4-includes.py
 
       - name: OpenClash upstream ingress and isolated nft packets
         run: |
@@ -303,11 +317,41 @@ jobs:
           ref=$(git ls-remote https://github.com/vernesong/OpenClash.git refs/heads/master | awk '$2 == "refs/heads/master" {print $1}')
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           echo "OpenClash ingress test source=$ref"
+          echo "AX6_OPENCLASH_INGRESS_REF=$ref" >> "$GITHUB_ENV"
           testdir=$(mktemp -d)
           trap 'rm -rf "$testdir"' EXIT
           curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 15 --max-time 90 \
             "https://raw.githubusercontent.com/vernesong/OpenClash/$ref/luci-app-openclash/root/etc/init.d/openclash" \
             -o "$testdir/openclash"
+          curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 15 --max-time 90 \
+            "https://raw.githubusercontent.com/vernesong/OpenClash/$ref/luci-app-openclash/root/usr/share/openclash/openclash_history_get.sh" \
+            -o "$testdir/history"
+          AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-history-lock.py "$testdir/history"
+          # Test a single upstream revision. Both runners use private copies,
+          # projected service paths and mock children without elevated rights.
+          workers="$testdir/workers"
+          mkdir "$workers"
+          for script in openclash.sh openclash_watchdog.sh openclash_ps.sh openclash_update.sh \
+            openclash_core.sh openclash_chnroute.sh openclash_geo.sh openclash_lgbm.sh; do
+            curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 15 --max-time 90 \
+              "https://raw.githubusercontent.com/vernesong/OpenClash/$ref/luci-app-openclash/root/usr/share/openclash/$script" \
+              -o "$workers/$script"
+          done
+          sh .github/scripts/inject-openclash-pf04-watchdog-guard.sh "$workers/openclash_watchdog.sh"
+          AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-subscription.py \
+            "$workers/openclash.sh" "$workers/openclash_watchdog.sh"
+          AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-task-lock.py "$workers"
+          python3 -IB tests/test-openclash-package.py
+          bash -n AX6-IPQ/files/usr/libexec/ax6-openclash-transaction
+          bash -n AX6-IPQ/files/usr/libexec/ax6-openclash-review
+          gcc -std=c11 -O2 -Wall -Wextra -Werror -fsyntax-only AX6-IPQ/ax6-guard/src/guard.c
+          python3 -IB tools/guard/test_export.py
+          sh -n AX6-IPQ/files/etc/init.d/ax6-openclash-recover
+          python3 -B tools/rev02/test_candidate.py
+          curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 15 --max-time 90 \
+            "https://raw.githubusercontent.com/OrdinaryJoys/luci/1bd7a996179baa5b13bcac09d1fc045d7195dc19/applications/luci-app-uhttpd/root/usr/share/rpcd/acl.d/luci-app-uhttpd.json" \
+            -o "$testdir/uhttpd-acl.json"
+          python3 tests/test-ax6-uhttpd-acl.py "$testdir/uhttpd-acl.json"
           sh .github/scripts/inject-openclash-zerotier-hook.sh "$testdir/openclash"
           sh .github/scripts/inject-openclash-rom-core-guard.sh apply "$testdir/openclash"
           sh .github/scripts/inject-openclash-r11-reload-fix.sh "$testdir/openclash"
@@ -327,11 +371,13 @@ jobs:
           python3 .github/scripts/inject-openclash-v6-tun-reload-fix.py check "$testdir/openclash"
           python3 .github/scripts/inject-openclash-startup-reload-guards.py check "$testdir/openclash"
           python3 .github/scripts/inject-openclash-apply-serialization.py check "$testdir/openclash"
+          sh .github/scripts/inject-openclash-c02-reload-budget.sh "$testdir/openclash"
           AX6-IPQ/scripts/check-openclash-runtime-contract.sh "$testdir/openclash"
           sh tests/test-openclash-rt09-rt13-fixes.sh "$testdir/openclash"
           AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-proxy-scope.py "$testdir/openclash"
+          AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-reload-result.py "$testdir/openclash"
           python3 tests/test-openclash-dns-scope.py "$testdir/openclash"
-          AX6_TEST_INIT="$testdir/openclash" AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-fw-health.py
+          AX6_TEST_INIT=AX6-IPQ/openclash-v2/delta/root/etc/init.d/openclash AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-fw-health.py
           sudo python3 tests/test-openclash-proxy-netns.py "$testdir/openclash"
           sudo env AX6_TEST_UCODE="$AX6_TEST_UCODE" python3 tests/test-openclash-fw-health-netns.py "$testdir/openclash"
 
@@ -362,8 +408,8 @@ jobs:
             RPS_TEST_SHELL='busybox ash' python3 "$fixture/tests/test-set-irq-affinity-policy-errors.py"
           ECM_TEST_SHELL='busybox ash' bash .github/scripts/test-ax6-real-jshn.sh "$fixture"
           # These negative controls reproduce unsafe upgrade boundaries.
-          # Passing is NOT a plugin upgrade/deployment safety certificate.
-          ref=$(git ls-remote https://github.com/vernesong/OpenClash.git refs/heads/master | awk '$2 == "refs/heads/master" {print $1}')
+          # Keep the unpatched negative controls on the same ingress revision.
+          ref="$AX6_OPENCLASH_INGRESS_REF"
           [[ "$ref" =~ ^[0-9a-f]{40}$ ]]
           echo "OpenClash upgrade boundary source=$ref source_lock=$SOURCE_COMMIT"
           curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 15 --max-time 90 \
@@ -441,27 +487,14 @@ jobs:
       - name: Release tag provenance check
         run: |
           set -eo pipefail
-          while IFS= read -r workflow; do
-            if ! grep -Eq 'commit: .*github.sha' "$workflow"; then
-              echo "::error file=$workflow::release-action must tag the workflow commit"
-              exit 1
-            fi
-          done < <(grep -Rl 'uses: ncipollo/release-action@' .github/workflows)
+          # Publication is out of scope. Require the offline boundary tests and backup labels.
+          /usr/bin/python3 -IB tools/ci_boundary/test_check.py
           workflow=.github/workflows/build-AX6-NSS.yml
           grep -Fq 'uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' "$workflow"
-          if grep -Fq 'Publishing action, not a release-gating check' "$workflow"; then
-            echo "release action is explicitly disabled; commit provenance remains checked"
-          else
-            test "$(grep -F 'if: github.ref ==' "$workflow" | grep -Fc 'refs/heads/main')" -eq 2
-          fi
           for workflow in \
             .github/workflows/build-AX6-IPQ.yml \
             .github/workflows/build-IMM.yml \
             .github/workflows/build-LEDE.yml; do
-            if grep -Fq 'uses: ncipollo/release-action@' "$workflow"; then
-              echo "::error file=$workflow::unlocked backup workflows must not publish Releases"
-              exit 1
-            fi
             grep -Fq 'UNVALIDATED_' "$workflow" || {
               echo "::error file=$workflow::backup artifact must include UNVALIDATED_ marker"
               exit 1
@@ -544,8 +577,8 @@ jobs:
               'sh .github/scripts/verify-ax6-dns-source.sh openwrt' \
               'sh tests/test-openclash-dns-health.sh' \
               'python3 tests/test-openclash-dns-scope.py' \
-              'python3 .github/scripts/inject-openclash-dns-scope.py check' \
-              'python3 tests/test-openclash-dns-scope.py image-verify/openclash-init' \
+              'python3 -IB .github/scripts/verify-ax6-guard-v2.py staged openwrt' \
+              'python3 -IB .github/scripts/verify-ax6-guard-v2.py image openwrt "$rootfs"' \
               'DNS_HEALTH_TEST_TARGET="$GITHUB_WORKSPACE/image-verify/ax6-openclash-dns-health"' \
               'DNS_HEALTH_KEEP_TARGET="$GITHUB_WORKSPACE/image-verify/sysupgrade.conf"' \
               'DNS_HEALTH_INIT_TARGET="$GITHUB_WORKSPACE/image-verify/ax6-openclash-dns-health.init"' \
@@ -1403,6 +1436,8 @@ jobs:
           grep -Fq 'inject-openclash-rom-core-guard.sh" apply' AX6-IPQ/diy.sh
           grep -Fq 'check-openclash-runtime-contract.sh' AX6-IPQ/diy.sh
           grep -Fq 'inject-openclash-rt09-rt13-upstream-fixes.py' AX6-IPQ/diy.sh
+          grep -Fq 'inject-openclash-subscription.py" apply-watchdog' AX6-IPQ/diy.sh
+          grep -Fq 'inject-openclash-task-lock.py" apply' AX6-IPQ/diy.sh
           grep -Fq 'unconditional start_run_core chown' "$openclash_contract"
           grep -Fq 'disabled-mode residual redirect cleanup' "$openclash_contract"
           grep -Fq 'fw4 DNS hijack family check' "$openclash_contract"
@@ -1416,8 +1451,9 @@ jobs:
             grep -Fq "'etc/init\\.d/ax6-zerotier-reconcile'" "$workflow"
             # shellcheck disable=SC2016 # Match the rootfs gate's literal runtime variable.
             grep -Fq 'nft -c -f "$TRANSACTION"' "$workflow"
-            grep -Fq 'inject-openclash-rom-core-guard.sh check' "$workflow"
-            grep -Fq 'check-openclash-runtime-contract.sh' "$workflow"
+            grep -Fq 'verify-ax6-guard-v2.py staged openwrt' "$workflow"
+            grep -Fq 'verify-ax6-guard-v2.py image openwrt' "$workflow"
+            grep -Fq 'CONFIG_PACKAGE_ax6-guard-net=y' "$workflow"
             grep -Fq 'inject-openclash-rt09-rt13-upstream-fixes.py check' "$workflow"
           done
           # shellcheck disable=SC2016 # Match vlan-add literal awk field reference.

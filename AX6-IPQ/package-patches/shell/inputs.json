@@ -1,0 +1,30 @@
+{
+  "files": {
+    "feeds/packages/utils/bash/Makefile": [
+      "8b62f07d07bd5724d13e116d7e13be8c73fcd594a4c0ccb0ff602909ec9e47da",
+      "f90cda862682802a86bb00ff3cc3c7e87c9a33fed61c81cfb3f68b6a287d6a48"
+    ],
+    "feeds/packages/utils/bash/patches/902-ax6-interactive-session-only.patch": [
+      null,
+      "ed21923e8c8fd38eb780bab5fcb6b1b2ab03da908a2dc7eed49d31a65eea7a27"
+    ],
+    "package/utils/busybox/Config-defaults.in": [
+      "bb4c04b5b206c272727bfb2eeebe6d8fecabef8df26b81e84a602f8220a5b503",
+      "73e0a27f17147a86317a2f7fc10c527ea16ff0ee1bdf593f4dcb46779ebdf0db"
+    ],
+    "package/utils/busybox/Makefile": [
+      "8502903c7f48122bf108d80c8019002d777ef87c8b444d2d759f0b0d7353fe54",
+      "2462a0fb156a79d910fbe64fe4f1e749c2108cce6d6d539ed6815a5ef3c74272"
+    ],
+    "package/utils/busybox/files/busybox-history-file.sh": [
+      "aa5ca09c6e8eb24732fa48e9504c45ceef8c14319b2d968fe13009be543ec55e",
+      "217123407111b8ce154e63380bb175b8036a1f7c8545f2debf4f14827946803b"
+    ]
+  },
+  "prepared": {
+    "variables.c": [
+      "e5c8be22b2805b32edcc50d75bf36fc767e8f540b403c50c2e48b6783591bd2e",
+      "af119311dd31e6faab87f241e37896cc2f326936b1590a6703be1f82b6fa6f6e"
+    ]
+  }
+}

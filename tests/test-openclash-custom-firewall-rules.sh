@@ -157,12 +157,20 @@ cmp -s "$LEGACY_B65" "$TMP/case6/custom.sh" || fail "case6 migrated from invalid
 
 # Case 7: backup failure must fail closed (no overwrite)
 cp "$LEGACY_B65" "$TMP/case7/custom.sh"
-chmod 0555 "$TMP/case7"
-set +e
-AX6_CUSTOM_FW_PATH="$TMP/case7/custom.sh" AX6_ROM_CUSTOM_FW_PATH="$TMP/rom/custom.sh" sh "$MIGRATE" >/dev/null 2>&1
-rc_backupfail=$?
-set -e
-chmod 0755 "$TMP/case7"
+# Root can write through chmod 0555. Fail the exact backup copy instead.
+mkdir "$TMP/backup-bin"
+cat > "$TMP/backup-bin/cp" <<'STUB'
+#!/bin/sh
+case "$3" in
+  *.pre-rt06-v2.bak) echo hit > "$COPY_HIT"; exit 19 ;;
+esac
+exec /bin/cp "$@"
+STUB
+chmod 0755 "$TMP/backup-bin/cp"
+rc_backupfail=0
+COPY_HIT="$TMP/backup-hit" PATH="$TMP/backup-bin:$PATH" AX6_CUSTOM_FW_PATH="$TMP/case7/custom.sh" \
+    AX6_ROM_CUSTOM_FW_PATH="$TMP/rom/custom.sh" sh "$MIGRATE" >/dev/null 2>&1 || rc_backupfail=$?
+[ -s "$TMP/backup-hit" ] || fail "case7 backup copy did not run"
 [ "$rc_backupfail" -ne 0 ] || fail "case7 backup failure unexpectedly succeeded"
 cmp -s "$LEGACY_B65" "$TMP/case7/custom.sh" || fail "case7 script overwritten despite backup failure"
 [ ! -e "$TMP/case7/custom.sh.pre-rt06-v2.bak" ] || fail "case7 backup unexpectedly exists"

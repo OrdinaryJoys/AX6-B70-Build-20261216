@@ -19,7 +19,20 @@ FIREWALL_GUARD = '      ax6_proxy_apply_firewall || return $?\n'
 R11_OLD = ('         if nft list chain inet fw4 openclash 2>/dev/null | grep -q "counter" ||\n'
            '            nft list chain inet fw4 openclash_mangle 2>/dev/null | grep -q "counter"; then\n')
 R11_PROBE = '"${AX6_FW_HEALTH_BIN:-/usr/sbin/ax6-openclash-fw-health}" --probe'
-R11_NEW = f'         if {R11_PROBE} >/dev/null 2>&1; then\n'
+R11_NEW = r"""         local ax6_probe_rc=0
+         ax6_apply_lock_acquire || return $?
+         pidof clash >/dev/null 2>&1 || return 1
+         AX6_FW_PROBE_REQUEST="${AX6_EFFECTIVE_REQUEST:-}" """ + R11_PROBE + r""" >/dev/null 2>&1 || ax6_probe_rc=$?
+         case "$ax6_probe_rc" in
+            0|1) ;;
+            *) LOG_WARN "AX6 fw4 probe inconclusive ($ax6_probe_rc); no blind restore"
+               return "$ax6_probe_rc" ;;
+         esac
+         ax6_fw4_budget_ok || return 1
+         pidof clash >/dev/null 2>&1 || return 1
+         if [ "$ax6_probe_rc" = 0 ]; then
+            ax6_mark_effective_state_applied || return $?
+"""
 HELPERS = r'''# AX6 proxy ingress scope v1 begin
 ax6_proxy_apply_firewall()
 {
@@ -90,7 +103,7 @@ ax6_proxy_scope_jump()
 
 '''
 _OLD_WRAP = 'ax6_proxy_apply_firewall()\n{\n   local status=0\n   set_firewall || status=$?\n   if [ "$status" -ne 0 ]; then\n      LOG_ERROR "AX6 firewall installation failed ($status); no success recorded"\n   fi\n   return "$status"\n}\n'
-_NEW_WRAP = 'ax6_proxy_apply_firewall()\n{\n   local status=0\n   set_firewall || status=$?\n   if [ "$status" -ne 0 ]; then\n      LOG_ERROR "AX6 firewall installation failed ($status); no success recorded"\n   else\n      ax6_mark_effective_state_applied\n   fi\n   return "$status"\n}\n'
+_NEW_WRAP = 'ax6_proxy_apply_firewall()\n{\n   local status=0\n   set_firewall || status=$?\n   if [ "$status" -ne 0 ]; then\n      LOG_ERROR "AX6 firewall installation failed ($status); no success recorded"\n   elif [ "${ax6_defer_stamp:-0}" != 1 ]; then\n      ax6_mark_effective_state_applied || status=$?\n   fi\n   return "$status"\n}\n'
 HELPERS_NEW = HELPERS.replace(_OLD_WRAP, _NEW_WRAP)
 
 

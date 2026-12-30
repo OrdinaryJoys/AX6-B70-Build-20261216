@@ -1,0 +1,374 @@
+{
+  "additional_rules": {
+    "include/package-defaults.mk": "cdb9a02ff1f3fe6e867fb9dcdc109ee93632b72be92e02e7b70f542e400ff710",
+    "include/package.mk": "adca9e09c7bbbb140dce31e454934299b77a8cd62530c60ac932ded0218a8ac9"
+  },
+  "authority": {
+    ".github/ax6-nss-lock.env": "47f21742b080128245fc23e720ef5ad64739ca035584dea4b0d4f2240a62fe70",
+    ".github/ax6-source-patchset.absent": "94ee9578fd53f307f691ffc1b575165f5467770b0f5e033d9f31995da7600215",
+    ".github/ax6-source-patchset.sha256": "8424d48e62e92df568d86f15929aa9286f27a0484003b21ab70924818430e4c6",
+    "tools/rev02/check.py": "5436561274ccae83e3074dc957403de2e697d663e657555a6670248cb58cefaa",
+    "tools/rev02/contract.json": "d4cc15a4274f5902d3c2640c73e69c7a13e5ef7d438dd45e48ff664e94b84f0d"
+  },
+  "base": "5150a4c38812e8c6273c724a536af604611ce867",
+  "changed": {
+    "package/kernel/mac80211/patches/ath11k/102-wifi-ath11k-fix-stride-mismatch-in-mac_phy_caps_parse.patch": {
+      "after": "0832b8132bbd3f8aa79b694d4f1570829900d33c360ae7df310dc382abef2d50",
+      "before": "865ea34a7d98208c6533fed5aeabf551adb61f2c344d1c768a99e778df10cff6"
+    },
+    "package/kernel/mac80211/patches/ath11k/985-ath11k-reserve-empty-rx-buffer-alignment.patch": {
+      "after": "80e8d80015ba40375e9e7f59f8b10c525f8ce8d9873c44292f4e1e18aa8bc020",
+      "before": "96865ac49b23dcb325f05c172c494356a3c4631464f0e35a5cd4774ec6d73b64"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/142-ath11k-adding-support-for-mgmt-frame-stats.patch": {
+      "after": "2e3c0cdedfc1d4f4f58f6498de8d0f672e589f1050bbba49de6c09b8792c35d6",
+      "before": "d2ab593ddfbdcd0b6c90d79f1eeb7943833b91337856c0fa4f668ba632c10361"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/199-003-ath11k-add-nss-support.patch": {
+      "after": "77bb2ff0624268d6d3e91250cdee4434d34f6334ed865d8ec7ee57cb112a9528",
+      "before": "5b4230fe3479292eafb5f40312447861da93af1b92063b2977ed95c858782330"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/203-mac80211-ath11k-fw-dynamic-muedca.patch": {
+      "after": "e727dfc46428124fcfa585e6516026c639d1b6760589ebd52ab4d5a213338b11",
+      "before": "964a9825dd2e2681366bcceefa51a10b64374e39639bf57723bcc64387248aa1"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/211-001-ath11k-add-WDS-offload-changes-to-NSS-driver-interface.patch": {
+      "after": "88d737fcc0454fdde37d8e561457cfaf6138d5447e4f43cde9b1f1771c6679e9",
+      "before": "6df22379752ccc00bab2a1885b51726a613e339cc20fb27827d0fe38c641c93c"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/211-002-ath11k-add-WDS-offload-support-on-NSS-offload-for-STA-mode.patch": {
+      "after": "00fe35ca2901dfb8ee28c793b119e4c445b31347eb68a3e29e670cdbd736d4bd",
+      "before": "c91db73c824e0309fc4f06553f5c580f0194ba585e6600dcb22207620023efc1"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/214-ath11k-qos-null-frame-tx-over-wmi.patch": {
+      "after": "c23562ef0e9b37d2414df87e6812163861a9196a3b3249ebd7ea4ef49841013a",
+      "before": "77e98584d09aaf8f8d5bc1574baa20c6317dc9efac6b9cbc65bd73490ae7a14e"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/235-002-ath11k-add-support-for-ext-vdev-in-NSS-for-AP_VLAN-vif-handling.patch": {
+      "after": "667065b3475417b7a7f24e50d2104659d8c9e98f703b4b8eaac3407aedb0db9c",
+      "before": "d078827b100d519e79fa63bcaff28e37fbe791079b14682221cb423620a91cfd"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/235-003-ath11k-add-AP_VLAN-vif-support-for-WDS-offload-in-NSS-offload.patch": {
+      "after": "b0a1319dee31d1465427ee3eb813425e1daea4586bf4febcf47471cad190e32f",
+      "before": "3aa0b1369066c9800f15bb5d515fa6a43d9868b58a7d82524ba091d87543b804"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/236-002-ath11k-extend-ext-vdev-in-NSS-for-dynamic-VLAN-handling.patch": {
+      "after": "d5122cd0fa928ed678644013bdb9a260fe096d9ea3ce51627bdb55c0fa093ebb",
+      "before": "6198ff4d8a428e0c88cc467d7b7983942998956baacb4b375d88a4d73a1fb270"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/236-004-ax6-dynamic-vlan-keyid-map-size.patch": {
+      "after": "ac07c380d425940dea8de8d693e52ec3c9579ed08628ef65f3c86428ab88d124",
+      "before": "f4a60d5a69dad7b98513f63be25b854ae254c382f9fdc092ef3b91321f579fc7"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/237-006-ath11k-Allow-fast-rx-by-bypassing-stats-update.patch": {
+      "after": "4905ec9958c38966c5766e2d9497e023b990fd1d03315c70d184363ebf3769e1",
+      "before": "97bf63c9f192d4707dee87bd760a44aabd1a5d3dfdccf11c540eeacf0f6b5370"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/244-ath11k-dp-tx-perf.patch": {
+      "after": "46f30f577c4d0e94f2bf0952e9534f5032f479cacb2515372dfcb1bf254271a7",
+      "before": "f7498ea6c09693514035019a64cd08f325362ecd27ae5408ce83d3f9b03a53a1"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/300-ath11k-nss-mesh-offload-support.patch": {
+      "after": "aad5c8312267bf56d8adc5619a09caa57e56aa1ddadef9568111ef483a421c10",
+      "before": "338c0f68ee76d0ceb485f456f808ddf1914e7088ddb90c1f022b8bb5f08698e3"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/301-ath11k-nss-mcbc-exception.patch": {
+      "after": "3af98edc866af78cb5fe1284b9a7fd929c26a938d92071ff0161074d6aaab7fa",
+      "before": "fa78ae8a6fecec810baf358c366863a69f2c6aeb2f0c69326351b12337060bbe"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/314-ath11k-Fix-peer-lookup-failure-in-mgmt-tx-completion.patch": {
+      "after": "f8eda8424273f35766bda05019e3242898c6ea18b1fca9c6d7b929655c18e82a",
+      "before": "6f92224e4656a46b55041752de550f62ae16f40cbf056027e6c51e40b5aeb200"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/330-ath11k-sync-wds_ast_entry-updates.patch": {
+      "after": "3309d425f5c295a0aba200b0be6bb69658e832f8b89fec8f6b1faea135119319",
+      "before": "1e652949f9633f12a8bfdb408a08cd307f02b4572a7b3358c786fc6c29078914"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/335-0003-ath11k-skip-HAL_TCL_DATA_CMD_INFO2_TID_OVERWRITE-con.patch": {
+      "after": "1754fae393869db70e03b63e3aaba6c41ef89fc6b991dab91d4ffdfd532e2768",
+      "before": "55bedf5ed2c4bcd0b5966602ed2249de5e95d100f7ff21f4cec46a061017961f"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/357-ath11k-fix-clear-peer-keys-during-disassoc.patch": {
+      "after": "4a27e6e7959a20b4e0df62bdfbb0eef0be17d2a94af08869cc946fae5bd25412",
+      "before": "e3031f25ff8927b52fd2efcbcfa5f7a634194a84fa095b0387053d6c9432cab1"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/362-ath11k-fix-incorrect-ast-index-assignment-for-wds-peer.patch": {
+      "after": "6496eeaae1dd973f55cc13054624b4f010ad282c2978cbc2b99bca83b4d49e8e",
+      "before": "c85ac83ad8bcba628fdba9e234ac339429aaded32afb342d9e287ebab5b56e33"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/373-ath11k-Add-retry-mechanism-for-update_rx_qu.patch": {
+      "after": "6ec40641a29dae94c8126639604cc3795693166681052d37d253500054a3d43d",
+      "before": "7559549b10b508ab97c828ea634a789ffb0dba59fb629222b9df6e5f516197b8"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/376-ath11k-Add-nss-event-handler-support-for-link-desc.patch": {
+      "after": "12a0fcbb080869d51e4ddf91ba0f571c7d79cf3fca1fd16e73de7d4d5e55c9e8",
+      "before": "2faef6e680004cfac9735954b9933e4c36f75b5e5f3b45be9548a42023de636d"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/453-ath11k-flush-management-frames-to-firmware-before-wa.patch": {
+      "after": "82341b929403edf3f75247b57843fc8a96e2d9979d5a657b522c72d60b97e180",
+      "before": "e37ec721b063b3e6c4c027a63055bfc39864e87561d473434a18a1c318f43a93"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/456-wifi-ath11k-Advertise-TX_QUEUE-mac-hw-flag.patch": {
+      "after": "a261d7f93e6f61b0afc921cecd77be30b377713aef6629172ae0b00a1c0c9992",
+      "before": "bc5d42dad9df1a0ad29af326b720bdd1ab5c8eb0a1ee64c0b04a4132b0235076"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/457-wifi-ath11k-Avoid-memset-of-ppdu-info-for-next-skb.patch": {
+      "after": "5a7768ce0d9d50eb66c52fde29707399b09ea6f11fc56367d620f478bc333462",
+      "before": "6e57b7d09351a5b9331570344954a9daf9632902ece0d128602893d55d170276"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/908-ath11k-make-debugfs-sta-htt-stats-modular.patch": {
+      "after": "227146db1a6149942c8f4300eb76dbf8a6ecebe1981fb547fd6c8d0515deb4fd",
+      "before": "6ed661606d53a6fa2136c62ee632d64ab49761107f36f40e150c44112f679cc2"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/909-wifi-ath11k-fix-invalid-access-to-memory.patch": {
+      "after": "054273c541f90bf2cb249faa3d6d96c511e6624abe64cc1da22d7a948be94617",
+      "before": "6e58e31998c84c54967ed64ac227057df662b76429da6cd5564e7ec6afa30975"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/912-wifi-ath11k-do-not-warn-about-htt-event-48.patch": {
+      "after": "aa1d4f5c64bd0f5528337bd71572586b82e114aafbbc40aae5a970a1708e7575",
+      "before": "8365166a4c43beb58fcfc51841dfaa535962cc4a1dd8b85ff87a8bf4ce2eee5e"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-233-ath11k-Disable-rx_header-tlv-for-2K-SKB.patch": {
+      "after": "7606919473294e6b47365c1251f7a1e4ad5ed3dcc0a1091007d9ee48bced21a8",
+      "before": "6c116e08c46f8f92dabeee80b0c5ac7be82d113c2bbb05ba993bd9e4b576edc1"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-311-ath11k-configure-nss-thread-priority-during-pdev_ini.patch": {
+      "after": "615ae2a21c5bd435c6179948d73486c2a0c7b967549fd00a9065a2828ba46989",
+      "before": "e0faf3162b8bcd92cacdf8f88bb108dc4bc7696503b420cd6ba4313f012f30d2"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-336-0001-ath11k-idr-optimization.patch": {
+      "after": "1feb6bb7fd5f9afb7d3546649505f621c8e551ac56cfc48e1cbf2a218ddbb30b",
+      "before": "98f8e0e691d10b6d3164fe3f66276349ca0ec008955335eeb78889396939342c"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-336-0002-ath11k-Use-idr_replace.patch": {
+      "after": "bcb1d166142827c256bde517bfd4b73c8994165d8ace9a326dd721cd0bf6883f",
+      "before": "ac3ff4dd2f074935e20cfda1ea81da7e54fdd29bbc8b9def80810d92412d895e"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-374-ath11k-Check-skb_headroom-before-using-skb_push.patch": {
+      "after": "1bca255d417a1438a74b29052b434ec9482dd95f37c97b8d9febbdf6d66a1e5c",
+      "before": "0d98f65a68ff281ab567da8199ed591379627d53d064fc47068144657fa88f62"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-901-ath11k-NSS-use-ath11k_nss_get_arvif_from_dev.patch": {
+      "after": "9b2629a3145b0dc84f01f2f0cf576b6a1786b5a44bb5f6ccb00e180236c7075c",
+      "before": "26a17d685bf67268c393842c170c070b2fe501b13a3b259885e63368e8b06e19"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-903-ath11k-use-ath11k_sta_to_arsta.patch": {
+      "after": "e07c3fab971b56ba03317ea945e4d9b1580a135978c44c419935ba8f2ae6ef37",
+      "before": "ea0ccffd99d654db0c44b81c9ecee5c635d6be80ff6f75eaf8f84bfff2c886ee"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-904-ath11k-nss-use-wrapper-to-avoid-cast.patch": {
+      "after": "c292ffdf77396b60f644401fa16d6aa1a3207356b4ca9af22f513286963132fe",
+      "before": "1adb4e59556859bcfec397e954cfcf3002155a793cf21f07079c6af22f70a68e"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-907-ath11k-Enable-NSS-for-ipq5018-qcn6122.patch": {
+      "after": "6e1f59b60c851311a8962fa9ef111140fb5cc2926e2756adf4640b5948692ff1",
+      "before": "cab6aa30c8d86af2ff8398150ee086453462ec03dbfe66993dd3860a346c865f"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-920-ath11k-add-kernel-6_12.patch": {
+      "after": "e5abecfe545caa7ba4ad9a3557fc69ef5854becdf87042913d1cbe1a16764f46",
+      "before": "bb111b3adff5c4b64cb4ec5d8bbe64ce315bb2991b766f0c145e07153d9dccca"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-921-ath11k-nss-expose-wifili-peer-stats-in-debugfs.patch": {
+      "after": "850a2f7708cbf1a5aa62c39e71f20b639f98d861f8c3f9aa8e44c4755b9d711f",
+      "before": "1dddc34d96281d3a140dff80715089b80b732fcde719607ac14061b2437af7db"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-922-ath11k-nss-fix-station-rate-reporting.patch": {
+      "after": "c872613abf2636603f184ef10886054e1d746f129ccd616c4effc6e5e3e1e7e4",
+      "before": "b994224d9a5e6449046cbdea9eda0c6767034c23aeea02c2238d410523c2c80f"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-926-ath11k-skip-mon-status-reap-until-ring-initialized.patch": {
+      "after": "c113e6ac0f65c202f7d09c2bd4e5ea81a1d0b863a3058433c09efb7d2471339b",
+      "before": "c0358cf9fb30703ac55c747882b1f10e8dd5a04649792c84d61b443aa627c264"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-927-ath11k-keep-ce-access-off-the-q6-while-it-is-down.patch": {
+      "after": "bd6b009f11abbad6e23f356de03d96e1efe880a6faec253116b968bd7110641e",
+      "before": "7366bc7908e291d92969d3242e65e76753cc90a8f4d182529ccecb9335172831"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-928-ath11k-balance-ahb-ext-irq-enable-disable.patch": {
+      "after": "6c9ac0f6b25e022cd9cf5ea4bb9fffa4e04e884788e47a03c105ff86dd55f638",
+      "before": "9de7a2cc15d4d9b1a0a2fc4c6c021d7fb626c2cb20db208861a982a811416ea4"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-932-ath11k-quiesce-irqs-before-recovery-ring-reset.patch": {
+      "after": "9a4052555e9d4301e26392b8eaa09aeb69457e1659c40dc080806752f4be4911",
+      "before": "d137cf75f41dc1de76caf7e21692ec09ce64e5a70a8b27ab3212f5fa68ee7629"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-933-ath11k-nss-configure-wifili-tx-desc-from-dt.patch": {
+      "after": "dca5f96008820bdb6f73b73f5387872d8b3de3e90c88fd89811d73dad48c0624",
+      "before": "fbc202d5cf8597525dfda7d3b24e33016f6713f2fc0b784a461d811682f137db"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-935-ath11k-start-the-HTT-tx-completion-with-no-msdu.patch": {
+      "after": "5db78af1ce8372bc8b42fec075b2d9c69c19437e5fc9158465a4235b03699a07",
+      "before": "a3daaf508acdc1a7689a52748fc116ade5d38d2cb8f0a54102a394b8a612b84a"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-936-ath11k-drop-the-vif-from-pending-tx-frames-in-the-bitmap-pool.patch": {
+      "after": "76ba6c049005c515899ce84a8ce8b7ddd43838b7da36ac96462ce85afaae7071",
+      "before": "097ca30981b5629d3ee60f342a0000b823bde41e41bf7de3d5cce9127ee5f9ba"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-939-ath11k-qmi-init-exit-ownership.patch": {
+      "after": "3fb9c3cce8362b33ca4929177b8393c33c14219564c6e7b52fb923554ce49989",
+      "before": "b7465be06957f4aceed70016a4d37713dd2f46c6358eb081be6f662fa99297f7"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-954-ath11k-initialize-and-detach-mesh-dump-ownership.patch": {
+      "after": "587af0cd0dec8af1c16fc64db8c83452f0c56698271573bfa19ad75ef59726b9",
+      "before": "340abdd89b135bfdb36a61250b867b16c492d91fb702b6e208012b50b1f194c9"
+    },
+    "package/kernel/mac80211/patches/nss/ath11k/999-955-ath11k-balance-link-descriptor-bh-release.patch": {
+      "after": "114f9aba6295048284035021e207d2a94f9a651bed9c94f9431ebf1f4d8b43ec",
+      "before": "6d848fec342fea468fecbbd8115207af0fe823fba46284bb12273c77099c936d"
+    },
+    "package/kernel/mac80211/patches/nss/subsys/335-0005-mac80211-simple-tx-for-AP-mode.patch": {
+      "after": "96d6b4cf2eddbf15a1125e462732b1d00959a3ef3e21d0690058babb762425cc",
+      "before": "2f96961b312835ec7d77d32a45a216cc2522106d6e1cceadb71ac453d9a8b7c2"
+    },
+    "package/kernel/mac80211/patches/nss/subsys/657-mac80211-Avoid-encapsulation-of-EAPOL-frames-if-OFFL.patch": {
+      "after": "ccaf5ef1eec153cbaf6b492a982e457dae03909fe065786102771c68c9c7bcd7",
+      "before": "4e2dc1fb5f124cdc8f2d979ce25a1d857335484214deac72abaf51e31d3b591f"
+    },
+    "package/kernel/mac80211/patches/nss/subsys/658-mac80211-free-status-frames-on-stopping-iface.patch": {
+      "after": "3e2de4a10884170304bb955d2ecb44cccf2d001d52c0a3900b61621dfd3a7a52",
+      "before": "dc61f1887d5f61ea67fe00d2e62e10edfadf084cc3f196ed3369785f504cc902"
+    },
+    "package/kernel/mac80211/patches/nss/subsys/785-wifi-mac80211-Add-mac-hw-flag-to-avoid-queue-skb.patch": {
+      "after": "28df76a6e2d186998b815c09d6578ea51deedbe22769dcf25a2a4ae2c6b1614c",
+      "before": "7f118a13608235d9e268d457987246f8b3681f743c82228c68eee06b4e13eda4"
+    },
+    "package/qca-nss/qca-nss-clients/patches/023-igs-ifb-find-reference.patch": {
+      "after": "963d76da335835068625de4a008bb809e7f14ce6916cb9cad5fad50710cc1f77",
+      "before": "3d2fa458ea9eb3f8037d10620346e219ec03ede6bf9f3add064e34be49f23605"
+    },
+    "package/qca-nss/qca-nss-drv/patches/022-lower-sysctl-read-log-level.patch": {
+      "after": "a2aa56eac7e6a259436cba5320bfd55768dc254b56f641bfc5ffc2f41b33fb7d",
+      "before": "3455b7338980f2464407859e7510fd5ae456ccaae3970559e4cbdae751bd1b7a"
+    },
+    "package/qca-nss/qca-nss-drv/patches/057-nss-status-contiguous-bound.patch": {
+      "after": "2eb9c57e78b3893a024dff0cd4ec68e811e3116069d128669963ed9e2ae04d8c",
+      "before": "d82ed60fe528b264e7224fe83ef3735d6c652580a440c32ed6fafcae0e137edd"
+    },
+    "package/qca-nss/qca-nss-drv/patches/058-wifili-peer-stats-actual-length.patch": {
+      "after": "ee1832cbd8261bf96084a45adfc5d3c433d692b7acf980df90994bd1d03da920",
+      "before": "a6026ada69b93db4e0ea4e1d9fdc18d221e7e809acf9e70c8702afbe1bbad8b0"
+    },
+    "package/qca-nss/qca-nss-ecm/patches/028-classifier-preserve-explicit-directional-udp-priorities.patch": {
+      "after": "d723458c76a5d2460b48a6609c30ae4c5ef892d97bd0a9c09f47440cd41519e9",
+      "before": "729dbe7f96d28c8a7ffa122eeb39b37de90e708513ced37c9880a1dd14f61e46"
+    },
+    "package/qca-nss/qca-ssdk/patches/055-ssdk-mib-start-physical-port.patch": {
+      "after": "b7306b4a785a463dddaa869942f2ac8770dc16926219c814b872a2f9bb7a232d",
+      "before": "57c269c6bb06c02982b4d37217c1fbd2e9ddca92b73b2105e280dd18ed7efe1a"
+    },
+    "package/qca-nss/qca-ssdk/patches/056-ssdk-mib-refuse-empty-physical-port-range.patch": {
+      "after": "9acb2864ae3d07b56458c6445ea4a79974b92e68b141b523fc821a62652f5db8",
+      "before": "4f247e98c674d58ea11815bc6bb840223953de113b18e925ce8495d3ae7b6b8a"
+    }
+  },
+  "clients": {
+    "baseline": {
+      "legacy": "eca9bd5f9f893e6d817a456e54a054ddb774e1d30d1bec55347e7912c55c61d1",
+      "removed": {
+        "nss_qdisc/igs/nss_ifb.c.orig": "269f01c200d777d0e65710737760b656b079d3c8448a57941a6ba270700e1c21",
+        "nss_qdisc/igs/nss_ifb.h.orig": "4faf867b05492c0b6e510fda93679abfb63248f673a8651ae8637c0719d280e5",
+        "nss_qdisc/igs/nss_mirred.c.orig": "03641a5394368388a6f93cd601348a002557b03496a293fc2e15789db559d011"
+      },
+      "strict": "1cb76d389386b110d20f0324068d18f242e74296b9e3cf42ee3b4ba4c7266468"
+    },
+    "candidate": {
+      "legacy": "b97dff12f0c552f0e4278bd3f945334c468a03f893116303f776c588f60165fc",
+      "removed": {
+        "nss_qdisc/igs/nss_ifb.c.orig": "269f01c200d777d0e65710737760b656b079d3c8448a57941a6ba270700e1c21",
+        "nss_qdisc/igs/nss_ifb.h.orig": "4faf867b05492c0b6e510fda93679abfb63248f673a8651ae8637c0719d280e5",
+        "nss_qdisc/igs/nss_mirred.c.orig": "03641a5394368388a6f93cd601348a002557b03496a293fc2e15789db559d011"
+      },
+      "strict": "c2ce486a6c89c5b6c6a1c2afa53be9a6ec0524cc07a556bdcb0b31b0107188ef"
+    }
+  },
+  "clients_manifest": "feaab53ad986e9c1930a3b3678d1a130e2c943783f68669500749a01b90f4239",
+  "config": "e93ca97778508343b78d7e3050c2786f55d471f9d883167e67e27fb5efca9cce",
+  "extended": {
+    "digest": "d02d3085a70a26981df10c75769be487d91504117baa84d2d42009492f7b38cc",
+    "entries": 1119,
+    "extra": 268
+  },
+  "overlays": {
+    "offsets-seven.patch": "c1c820b6abd53ddbad4edb6784b7b78dc6bd02e3f614bb813798ec570d915f07",
+    "wifi-context.patch": "cccfbe92f9e45af87f7ffa2306b047319b2c8a5017b15ca30ee881d843c689c7"
+  },
+  "packages": {
+    "mac80211": {
+      "dir": "mac80211-regular/backports-6.18.26",
+      "files": 2884,
+      "patches": 306,
+      "release": "29",
+      "source_dir": "package/kernel/mac80211",
+      "source_files": 317,
+      "source_tree": "19b97808b79b6e9a73e59b3f6bca73c6cd6274fd9c7127e036e67b2738057344",
+      "stamp_count": 1,
+      "tree": "ed504ef1668cd864368a7c11b4e9dbdb908287363adce3f7d4669f0159cbb234"
+    },
+    "qca-nss-clients": {
+      "dir": "qca-nss-clients-12.5.5.2024.09.12~51be82d",
+      "files": 295,
+      "patches": 27,
+      "release": "30",
+      "source_dir": "package/qca-nss/qca-nss-clients",
+      "source_files": 30,
+      "source_tree": "4b2ee32116228154bba7261389df6db2f2bb6f4b370613c8de4916044c552783",
+      "stamp_count": 2,
+      "timestamp": 1726099537,
+      "tree": "5384ec1b3e4591d4ce25b910d15b5af294dfbed0875368c545e913db1252988c"
+    },
+    "qca-nss-dp": {
+      "dir": "qca-nss-dp-2026.01.19~d8f802f0",
+      "files": 80,
+      "patches": 20,
+      "release": "11",
+      "source_dir": "package/qca-nss/qca-nss-dp",
+      "source_files": 21,
+      "source_tree": "5cde55bf777a330a431b0bdd72f7661cfd3eaaa1744d61de6dfe8019dd1a2461",
+      "stamp_count": 2,
+      "timestamp": 1768804985,
+      "tree": "2c30934e4969a4e587f8e9dcac2e5ed805df00c48f122c074db1ebaad6d9f90d"
+    },
+    "qca-nss-drv": {
+      "dir": "qca-nss-drv-13.1.2026.01.12~6aa14c7",
+      "files": 486,
+      "patches": 36,
+      "release": "35",
+      "source_dir": "package/qca-nss/qca-nss-drv",
+      "source_files": 44,
+      "source_tree": "a3f2022484deba17e35fbacba0abbdcdf8c4c1685b33a57bba96a010956d3e3a",
+      "stamp_count": 2,
+      "timestamp": 1768223742,
+      "tree": "35c940853368bc0129534fa4037d638c672092d8a1bb8d466d747fc96db3c207"
+    },
+    "qca-nss-ecm": {
+      "dir": "qca-nss-ecm-13.1.2026.04.03~8c7355b",
+      "files": 174,
+      "patches": 20,
+      "release": "17",
+      "source_dir": "package/qca-nss/qca-nss-ecm",
+      "source_files": 31,
+      "source_tree": "eb940970cf90b713f03cea1ea4a6990fa140fbee7c300277ffd3a2bf0328d4c1",
+      "stamp_count": 2,
+      "timestamp": 1775241574,
+      "tree": "d2a65a4321689a9810fec02cc3b695849b4d65a96a15a1066551bf53a03319fd"
+    },
+    "qca-ssdk": {
+      "dir": "qca-ssdk-2025.11.14~d9a19649",
+      "files": 692,
+      "patches": 44,
+      "release": "34",
+      "source_dir": "package/qca-nss/qca-ssdk",
+      "source_files": 45,
+      "source_tree": "901ebc567803f23cd8f55fb14a41fa1e72136b12cac4f332be3f39b6328865fc",
+      "stamp_count": 2,
+      "timestamp": 1763114775,
+      "tree": "3b81e33b18035386a9456907af9b6b93a5d54fcfa2273fc1a0518b94e779106c"
+    }
+  },
+  "release_approved": false,
+  "schema": "rev02-r5-candidate-v1",
+  "test_projection": {
+    "tests/tunip-command-transaction/profile.json": "167d3204a7d1e81341bb9bd3ff38edbde09d5fd5e5139fafb627b8e9f610c6ef",
+    "tests/tunip-command-transaction/source.py": "b82a651ab539fcf42d9c2748b84262e3cf9b691c0724b7d0430ac05ad783e427"
+  }
+}

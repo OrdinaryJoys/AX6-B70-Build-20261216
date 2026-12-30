@@ -1,0 +1,3 @@
+#!/bin/sh
+# Dedicated non-privileged canary path. No reconfiguration of LAN port 53.
+exec /usr/sbin/dnsmasq -k -u ax6dns -g ax6dns --conf-file=/dev/null --no-hosts --no-resolv --bind-interfaces --interface=lo --port=1053 --cache-size=0 --server=127.0.0.1#7874 --pid-file= --log-facility=-

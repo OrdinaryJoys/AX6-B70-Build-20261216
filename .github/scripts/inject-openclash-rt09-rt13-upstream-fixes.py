@@ -108,6 +108,15 @@ def main():
     except OSError as exc:
         sys.stderr.write("cannot read %s: %s\n" % (target, exc))
         return 2
+    if mode == "check" and "# AX6 Guard V2 native ingress" in text:
+        # This profile has no TUN, broad v4/v6 redirects or background
+        # first download. Require the exact reviewed V2 service and checks.
+        import runpy
+        from pathlib import Path
+        gate = Path(__file__).resolve().with_name('verify-ax6-guard-v2.py')
+        runpy.run_path(str(gate))['pinned_init'](text)
+        print('V2 native service verified')
+        return 0
     if mode == "check":
         try:
             check(text)

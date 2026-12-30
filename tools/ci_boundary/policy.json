@@ -1,0 +1,1195 @@
+{
+  "build-AX6-IPQ.yml": {
+    "name": "Build OpenWRT for AX6-IPQ",
+    "on": {
+      "workflow_dispatch": ""
+    },
+    "env": {
+      "REPO_URL": "https://github.com/LiBwrt/openwrt-6.x.git",
+      "REPO_BRANCH": "main-nss",
+      "CONFIG_FILE": "AX6-IPQ/.config-stock",
+      "EXTRA_CONFIG": "AX6-IPQ/nss-extra.config",
+      "DIY_SH": "AX6-IPQ/diy.sh",
+      "FILES": "AX6-IPQ/files",
+      "TZ": "Asia/Shanghai"
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "jobs": {
+      "build": {
+        "runs-on": "ubuntu-22.04",
+        "timeout-minutes": "180",
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Free disk space",
+            "uses": "easimon/maximize-build-space@fc881a613ad2a34aca9c9624518214ebc21dfc0c",
+            "with": {
+              "root-reserve-mb": "10240",
+              "swap-size-mb": "1",
+              "remove-dotnet": "true",
+              "remove-android": "true",
+              "remove-haskell": "true",
+              "remove-codeql": "true",
+              "remove-docker-images": "true"
+            }
+          },
+          {
+            "name": "Initialize environment",
+            "env": {
+              "DEBIAN_FRONTEND": "noninteractive"
+            },
+            "run": null
+          },
+          {
+            "name": "Clone source code",
+            "run": null
+          },
+          {
+            "name": "Load locked external packages",
+            "run": null
+          },
+          {
+            "name": "Update & install feeds",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Load custom config and apply DIY",
+            "run": null
+          },
+          {
+            "name": "Verify local DNS ingress and V29 health contracts",
+            "run": null
+          },
+          {
+            "name": "Verify tracked OpenClash inputs",
+            "run": null
+          },
+          {
+            "name": "Download package",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Compile firmware",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Validate final rootfs contents",
+            "run": null
+          },
+          {
+            "name": "Stage release artifacts",
+            "run": null
+          },
+          {
+            "name": "Upload unvalidated backup artifact",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_IPQ_UNVALIDATED_${{ github.sha }}",
+              "path": "upload/*",
+              "if-no-files-found": "error",
+              "compression-level": "0",
+              "retention-days": "7"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "build-AX6-NSS.yml": {
+    "name": "Build OpenWRT for AX6-NSS",
+    "on": {
+      "workflow_dispatch": {
+        "inputs": {
+          "variant": {
+            "description": "Hardware variant (must match physical NAND!)",
+            "required": "true",
+            "type": "choice",
+            "default": "stock",
+            "options": [
+              "stock",
+              "expand"
+            ]
+          },
+          "ssh": {
+            "description": "Reserved input, must stay false. SSH debug is disabled.",
+            "required": "false",
+            "type": "boolean",
+            "default": "false"
+          },
+          "tools_only": {
+            "description": "Build host kexec-tools only (skip firmware)",
+            "required": "false",
+            "type": "boolean",
+            "default": "false"
+          },
+          "diagnostic": {
+            "description": "Enable KPROBES/FTRACE diagnostic kernel validation (DEBUG, not release)",
+            "required": "false",
+            "type": "boolean",
+            "default": "false"
+          },
+          "release_class_gate": {
+            "description": "Fail the bundle unless factory.ubi is in the Web-PROVEN recovery size class (<=54788096 B)",
+            "required": "false",
+            "type": "boolean",
+            "default": "false"
+          }
+        }
+      }
+    },
+    "env": {
+      "BUILD_LOCK": ".github/ax6-nss-lock.env",
+      "EXTRA_CONFIG": "AX6-IPQ/nss-extra.config",
+      "DIY_SH": "AX6-IPQ/diy.sh",
+      "FILES": "AX6-IPQ/files",
+      "TZ": "Asia/Shanghai",
+      "AX6_DIAGNOSTIC": "${{ github.event.inputs.diagnostic || 'false' }}",
+      "NSS_BLACKLIST": "kmod-nf-flow kmod-ipt-offload kmod-nft-offload kmod-fast-classifier kmod-shortcut-fe kmod-shortcut-fe-cm"
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "jobs": {
+      "build": {
+        "if": "${{ !inputs.tools_only }}",
+        "runs-on": "ubuntu-22.04",
+        "timeout-minutes": "180",
+        "steps": [
+          {
+            "name": "Require isolated stock build without SSH",
+            "env": {
+              "VARIANT_INPUT": "${{ inputs.variant }}",
+              "SSH_INPUT": "${{ inputs.ssh }}"
+            },
+            "run": "4fe1d120a23aae2c36e75884bd7076e668b81b6506b0152cb8df945e21450427"
+          },
+          {
+            "name": "Free disk space",
+            "uses": "jlumbroso/free-disk-space@54081f138730dfa15788a46383842cd2f914a1be",
+            "with": {
+              "tool-cache": "false",
+              "android": "true",
+              "dotnet": "true",
+              "haskell": "true",
+              "large-packages": "false",
+              "docker-images": "true",
+              "swap-storage": "true"
+            }
+          },
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Enforce release-gate policy (no silently disabled check)",
+            "run": "a9453884047edefa3e397762c3449fa6d15417ed0748a9364ffb285b7285f65c"
+          },
+          {
+            "name": "Read fixed historical-prefix regression identity",
+            "id": "prefix-contract",
+            "run": "778339f4ed21b844ab008fbcc393a79cb2e3634424d52368752024b267725e33"
+          },
+          {
+            "name": "Checkout test-only historical prefix (never firmware source)",
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "repository": "OrdinaryJoys/immortalwrt-nss",
+              "ref": "${{ steps.prefix-contract.outputs.legacy_ref }}",
+              "path": "core-legacy-source",
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Checkout accepted38 test-only source (never firmware source)",
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "repository": "OrdinaryJoys/immortalwrt-nss",
+              "ref": "${{ steps.prefix-contract.outputs.accepted_ref }}",
+              "path": "core-accepted-source",
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Checkout immutable accepted39 test-only source (never firmware source)",
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "repository": "OrdinaryJoys/immortalwrt-nss",
+              "ref": "${{ steps.prefix-contract.outputs.prefix39_ref }}",
+              "path": "core-accepted39-source",
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Checkout immutable platform41 test assets (never firmware source)",
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "repository": "OrdinaryJoys/immortalwrt-nss",
+              "ref": "${{ steps.prefix-contract.outputs.platform41_ref }}",
+              "path": "core-platform41-source",
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Checkout immutable platform40 parent (never firmware source)",
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "repository": "OrdinaryJoys/immortalwrt-nss",
+              "ref": "${{ steps.prefix-contract.outputs.platform40_ref }}",
+              "path": "core-platform40-source",
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Checkout immutable DRV27 test-only source (never firmware source)",
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "repository": "OrdinaryJoys/immortalwrt-nss",
+              "ref": "5e5ccf0bb7b31a0f5890c98a37ca5b256a2749d8",
+              "path": "core-drv27-source",
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Set variant config + brick-safety pre-flight",
+            "id": "variant",
+            "env": {
+              "VARIANT_INPUT": "${{ github.event.inputs.variant }}"
+            },
+            "run": null
+          },
+          {
+            "name": "Initialize environment",
+            "env": {
+              "DEBIAN_FRONTEND": "noninteractive"
+            },
+            "run": null
+          },
+          {
+            "name": "Install hash-verified host-only ELF parser",
+            "timeout-minutes": "3",
+            "run": null
+          },
+          {
+            "name": "Load and verify build lock",
+            "run": null
+          },
+          {
+            "name": "Clone locked source code",
+            "run": null
+          },
+          {
+            "name": "Validate immutable SSDK40 sanitizer controls (test-only prefix)",
+            "run": null
+          },
+          {
+            "name": "Verify complete ncurses package before feed preparation",
+            "run": null
+          },
+          {
+            "name": "Add NSS feed and prepare feeds",
+            "run": null
+          },
+          {
+            "name": "Load custom config and apply DIY",
+            "run": null
+          },
+          {
+            "name": "Apply the reviewed vlmcsd buffer-lifetime backport",
+            "run": null
+          },
+          {
+            "name": "Verify local DNS ingress and V29 health contracts",
+            "run": null
+          },
+          {
+            "name": "Verify AX6 LAN ZeroTier bypass and cron/DNS runtime contracts",
+            "run": null
+          },
+          {
+            "name": "Verify compatible package security backport",
+            "run": null
+          },
+          {
+            "name": "Verify tracked OpenClash inputs",
+            "run": null
+          },
+          {
+            "name": "Download package",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Prepare locked native host tools before Vim source preparation",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Prepare and verify complete ncurses host source",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Prepare selected Vim source and verify the selective security patch",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Preserve Vim prepare evidence even on failure",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_VIM_PREPARE_EVIDENCE_${{ github.sha }}",
+              "path": "vim-evidence/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Prepare and bind the reviewed vlmcsd source",
+            "run": null
+          },
+          {
+            "name": "Build target toolchain before rpcd components",
+            "run": null
+          },
+          {
+            "name": "Preserve rpcd target toolchain evidence even on failure",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_RPCD_TOOLCHAIN_EVIDENCE_${{ github.sha }}",
+              "path": "rpcd-toolchain-evidence/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Validate target rpcd ON and OFF components",
+            "run": null
+          },
+          {
+            "name": "Preserve rpcd component evidence even on failure",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_RPCD_COMPONENT_EVIDENCE_${{ github.sha }}",
+              "path": "rpcd-component-evidence/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Fast gate — NSS patch prepare (P0-D.6)",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Preserve NSS containment host evidence even on failure",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_CONTAINMENT_HOST_EVIDENCE_${{ github.sha }}",
+              "path": "nss-containment-evidence/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            },
+            "if": "${{ !cancelled() }}"
+          },
+          {
+            "name": "Validate current MDIO and NSS command host subset (REV-02)",
+            "run": null
+          },
+          {
+            "name": "Validate reviewed MDIO lifecycle source and host regressions",
+            "working-directory": "./openwrt",
+            "run": null,
+            "if": "${{ false }}"
+          },
+          {
+            "name": "Validate frozen NSS command input source and host regressions",
+            "working-directory": "./openwrt",
+            "run": null,
+            "if": "${{ false }}"
+          },
+          {
+            "name": "Regression assertions — 007/008, 012, 018/019 (P0-D.3-5)",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Compile firmware",
+            "id": "compile_firmware",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Preserve kernel vmlinux link command (A53 erratum evidence)",
+            "if": "success()",
+            "run": null
+          },
+          {
+            "name": "Preserve and validate generated diagnostic kernel configuration",
+            "if": "success() && env.AX6_DIAGNOSTIC == 'true'",
+            "run": null
+          },
+          {
+            "name": "Preserve compiled stock DTB before rootfs gates",
+            "if": "success() && env.VARIANT_TAG == 'STOCK'",
+            "run": null
+          },
+          {
+            "name": "Preserve compile attempts even after failure",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_COMPILE_EVIDENCE_${{ github.sha }}",
+              "path": "build-evidence/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Preserve original Vim inputs before DTB and rootfs gates",
+            "if": "${{ !cancelled() && steps.compile_firmware.outcome == 'success' }}",
+            "run": null
+          },
+          {
+            "name": "Validate compiled AX6 stock device trees",
+            "if": "env.VARIANT_TAG == 'STOCK'",
+            "run": null
+          },
+          {
+            "name": "Validate final rootfs contents",
+            "run": null
+          },
+          {
+            "name": "Validate installer scripts in the built rootfs (P0 install-path admission)",
+            "run": null
+          },
+          {
+            "name": "Preserve rootfs diagnostic evidence even after validation failure",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_ROOTFS_EVIDENCE_${{ github.sha }}",
+              "path": "image-verify/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Preserve actual Vim package payloads for independent revalidation",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_VIM_PACKAGE_EVIDENCE_${{ github.sha }}",
+              "path": "vim-package-evidence/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Bind final STOCK FIT, recovery DTB and offline module payloads",
+            "if": "env.VARIANT_TAG == 'STOCK'",
+            "run": null
+          },
+          {
+            "name": "Stage release artifacts + checksums",
+            "run": null
+          },
+          {
+            "name": "Verify standard image formats and build complete bundle",
+            "if": "env.VARIANT_TAG == 'STOCK'",
+            "env": {
+              "AX6_RELEASE_CLASS_GATE": "${{ inputs.release_class_gate }}"
+            },
+            "run": null
+          },
+          {
+            "name": "Preserve image-format/recovery evidence even after failure",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_FORMAT_EVIDENCE_${{ github.sha }}",
+              "path": "upload/bundle/FORMAT-VERIFICATION.json\nupload/bundle/RECOVERY-MATRIX.json\nupload/upgrade/FORMAT-VERIFICATION.json\nupload/recovery/FORMAT-VERIFICATION.json\n",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Package kmod for offline install",
+            "run": null
+          },
+          {
+            "name": "Admit NSS kernel-module artifact identity (S3-08 artifact acceptance)",
+            "run": null
+          },
+          {
+            "name": "Preserve artifact admission evidence even after failure",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_ARTIFACT_ADMISSION_EVIDENCE_${{ github.sha }}",
+              "path": "image-verify/*admission*.json",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Get current date",
+            "run": null
+          },
+          {
+            "name": "Upload core flow regression evidence",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_CORE_FLOW_${{ github.sha }}",
+              "path": "core-flow-evidence/",
+              "if-no-files-found": "ignore",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Upload kmod packages",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_KMOD_${{ github.sha }}",
+              "path": "upload/kmod/*",
+              "if-no-files-found": "error",
+              "retention-days": "90"
+            }
+          },
+          {
+            "name": "Upload validated sysupgrade artifact",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_SYSUPGRADE_${{ github.sha }}",
+              "path": "upload/upgrade/*",
+              "if-no-files-found": "error",
+              "compression-level": "0",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Upload recovery images separately",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_RECOVERY_${{ github.sha }}",
+              "path": "upload/recovery/*",
+              "if-no-files-found": "error",
+              "compression-level": "0",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Upload complete standard bundle",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NSS_${{ env.VARIANT_TAG }}_BUNDLE_${{ github.sha }}",
+              "path": "upload/bundle/*",
+              "if-no-files-found": "error",
+              "compression-level": "0",
+              "retention-days": "90"
+            }
+          }
+        ]
+      },
+      "tools": {
+        "if": "${{ inputs.tools_only }}",
+        "runs-on": "ubuntu-22.04",
+        "timeout-minutes": "30",
+        "steps": [
+          {
+            "name": "Install cross compiler",
+            "run": null
+          },
+          {
+            "name": "Build kexec-tools",
+            "run": "7e0375b4274f1a1c29db607ee46ed089711da1737315b1203699c92ddd26ac7e"
+          },
+          {
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "kexec-tools-aarch64",
+              "path": "/tmp/kexec-aarch64",
+              "if-no-files-found": "error"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "build-IMM.yml": {
+    "name": "Build OpenWRT-IMM for AX6",
+    "on": {
+      "workflow_dispatch": ""
+    },
+    "env": {
+      "REPO_URL": "https://github.com/immortalwrt/immortalwrt.git",
+      "REPO_BRANCH": "openwrt-23.05",
+      "CONFIG_FILE": "AX6-IMM/.config",
+      "DIY_SH": "AX6-IMM/diy.sh",
+      "TZ": "Asia/Shanghai"
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "jobs": {
+      "build": {
+        "runs-on": "ubuntu-22.04",
+        "timeout-minutes": "180",
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Free disk space",
+            "uses": "easimon/maximize-build-space@fc881a613ad2a34aca9c9624518214ebc21dfc0c",
+            "with": {
+              "root-reserve-mb": "10240",
+              "swap-size-mb": "1",
+              "remove-dotnet": "true",
+              "remove-android": "true",
+              "remove-haskell": "true",
+              "remove-codeql": "true",
+              "remove-docker-images": "true"
+            }
+          },
+          {
+            "name": "Initialize environment",
+            "env": {
+              "DEBIAN_FRONTEND": "noninteractive"
+            },
+            "run": null
+          },
+          {
+            "name": "Clone source code",
+            "run": null
+          },
+          {
+            "name": "Update & install feeds",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Load custom config and apply DIY",
+            "run": null
+          },
+          {
+            "name": "Download package",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Compile firmware",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Stage release artifacts",
+            "run": null
+          },
+          {
+            "name": "Upload unvalidated backup artifact",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_IMM_UNVALIDATED_${{ github.sha }}",
+              "path": "upload/*",
+              "if-no-files-found": "error",
+              "compression-level": "0",
+              "retention-days": "7"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "build-LEDE.yml": {
+    "name": "Build OpenWRT-lede for AX6",
+    "on": {
+      "workflow_dispatch": ""
+    },
+    "env": {
+      "REPO_URL": "https://github.com/coolsnowwolf/lede",
+      "REPO_BRANCH": "master",
+      "CONFIG_FILE": "AX6-lEDE/.config",
+      "DIY_SH": "AX6-lEDE/diy.sh",
+      "TZ": "Asia/Shanghai"
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "jobs": {
+      "build": {
+        "runs-on": "ubuntu-22.04",
+        "timeout-minutes": "180",
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Free disk space",
+            "uses": "easimon/maximize-build-space@fc881a613ad2a34aca9c9624518214ebc21dfc0c",
+            "with": {
+              "root-reserve-mb": "10240",
+              "swap-size-mb": "1",
+              "remove-dotnet": "true",
+              "remove-android": "true",
+              "remove-haskell": "true",
+              "remove-codeql": "true",
+              "remove-docker-images": "true"
+            }
+          },
+          {
+            "name": "Initialize environment",
+            "env": {
+              "DEBIAN_FRONTEND": "noninteractive"
+            },
+            "run": null
+          },
+          {
+            "name": "Clone source code",
+            "run": null
+          },
+          {
+            "name": "Update & install feeds",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Load custom config and apply DIY",
+            "run": null
+          },
+          {
+            "name": "Download package",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Compile firmware",
+            "working-directory": "./openwrt",
+            "run": null
+          },
+          {
+            "name": "Stage release artifacts",
+            "run": null
+          },
+          {
+            "name": "Upload unvalidated backup artifact",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "LEDE_AX6_UNVALIDATED_${{ github.sha }}",
+              "path": "upload/*",
+              "if-no-files-found": "error",
+              "compression-level": "0",
+              "retention-days": "7"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "build-kexec-tools.yml": {
+    "name": "Build kexec-tools aarch64 static",
+    "on": {
+      "workflow_dispatch": ""
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "jobs": {
+      "build": {
+        "runs-on": "ubuntu-22.04",
+        "timeout-minutes": "30",
+        "steps": [
+          {
+            "name": "Install cross compiler",
+            "run": null
+          },
+          {
+            "name": "Build kexec-tools",
+            "run": "95d937fb64452890d6d1a45277db11c3828049ce5ffa1c73b4d4a39f57779370"
+          },
+          {
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "kexec-tools-aarch64",
+              "path": "/tmp/kexec-aarch64",
+              "if-no-files-found": "error"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "lint.yml": {
+    "name": "Lint",
+    "run-name": "${{ inputs.phy_host_only && 'AX6 PHY Host Smoke (NO FIRMWARE)' || 'Lint' }}",
+    "on": {
+      "workflow_dispatch": {
+        "inputs": {
+          "phy_host_only": {
+            "description": "Linux GCC11 PHY host tests only; no firmware or device operations",
+            "type": "boolean",
+            "required": "false",
+            "default": "false"
+          }
+        }
+      },
+      "push": {
+        "branches": [
+          "main",
+          "master",
+          "test/**"
+        ]
+      },
+      "pull_request": ""
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "jobs": {
+      "phy-host": {
+        "if": "${{ github.event_name == 'workflow_dispatch' && inputs.phy_host_only }}",
+        "name": "Linux GCC11 PHY37 host validation (NO FIRMWARE)",
+        "runs-on": "ubuntu-22.04",
+        "timeout-minutes": "30",
+        "steps": [
+          {
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Read the dedicated source contract",
+            "id": "phy-contract",
+            "run": "d45b841bf1092bde2e1ac7d4d9e4147cae62c5f5c2a91a2e161cc0fbb0f0a9c2"
+          },
+          {
+            "name": "Check host-only workflow and archive boundaries",
+            "run": null
+          },
+          {
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "repository": "OrdinaryJoys/immortalwrt-nss",
+              "ref": "${{ steps.phy-contract.outputs.source_ref }}",
+              "path": "source",
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Install bounded native-only dependencies",
+            "timeout-minutes": "6",
+            "run": null
+          },
+          {
+            "name": "Run native canaries and complete PHY37 host campaign",
+            "run": null
+          },
+          {
+            "name": "Preserve host-only evidence even on failure",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_PHY_HOST_${{ github.sha }}",
+              "path": "phy-host-evidence/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          }
+        ]
+      },
+      "lint": {
+        "if": "${{ github.event_name != 'workflow_dispatch' || !inputs.phy_host_only }}",
+        "runs-on": "ubuntu-22.04",
+        "timeout-minutes": "20",
+        "steps": [
+          {
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Refresh APT index (bounded)",
+            "timeout-minutes": "4",
+            "run": null
+          },
+          {
+            "name": "Install APT dependencies (bounded, no blind dpkg retry)",
+            "timeout-minutes": "5",
+            "run": null
+          },
+          {
+            "name": "Verify offline CI boundary",
+            "run": "e7674b688e8411c1c7467f4dea74ae63f3373f020c1dafd81080c874df20d0e5"
+          },
+          {
+            "name": "Install hash-verified host-only ELF parser",
+            "timeout-minutes": "3",
+            "run": null
+          },
+          {
+            "name": "Install pinned actionlint (bounded and SHA256 verified)",
+            "timeout-minutes": "3",
+            "run": null
+          },
+          {
+            "name": "Shellcheck (errors only block)",
+            "run": null
+          },
+          {
+            "name": "Read frozen current SSDK sanitizer source",
+            "id": "ssdk-sanitizer-contract",
+            "run": "80efaab230b222792fdc5b0fe493ffeb786904a58cc65fa74672d47ede3f694c"
+          },
+          {
+            "name": "Checkout source for current sanitizer controls (no target build)",
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "repository": "OrdinaryJoys/immortalwrt-nss",
+              "ref": "${{ steps.ssdk-sanitizer-contract.outputs.source_ref }}",
+              "path": "ssdk-sanitizer-source",
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Verify complete ncurses source and fixed official mirror",
+            "timeout-minutes": "5",
+            "run": null
+          },
+          {
+            "name": "Preserve complete ncurses source preflight",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_NCURSES_SOURCE_PREFLIGHT_${{ github.sha }}",
+              "path": "ncurses-source-evidence/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Validate actual SSDK sanitizer controls on GCC11",
+            "run": null
+          },
+          {
+            "name": "Preserve actual sanitizer host controls",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "AX6_SSDK_SANITIZER_PREFLIGHT_${{ github.sha }}",
+              "path": "ssdk-sanitizer-evidence/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Locked SQM offline contracts (BusyBox ash, no kernel actions)",
+            "run": null
+          },
+          {
+            "name": "Build locked target-version ucode for health fixtures",
+            "run": null
+          },
+          {
+            "name": "OpenClash upstream ingress and isolated nft packets",
+            "run": null
+          },
+          {
+            "name": "Locked ECM service callbacks (BusyBox ash)",
+            "run": null
+          },
+          {
+            "name": "Actionlint",
+            "run": null
+          },
+          {
+            "name": "SQM real kernel objects in a new isolated namespace",
+            "run": null
+          },
+          {
+            "name": "Save isolated SQM kernel evidence",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "ax6-sqm-kernel-evidence",
+              "path": "${{ runner.temp }}/ax6-sqm-kernel-evidence/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "SQM durable journal and real worker SIGKILL (isolated, test only)",
+            "timeout-minutes": "4",
+            "run": null
+          },
+          {
+            "name": "Save SQM journal crash evidence",
+            "if": "always()",
+            "uses": "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+            "with": {
+              "name": "ax6-sqm-journal-crash-evidence",
+              "path": "${{ runner.temp }}/ax6-sqm-journal-crash-evidence/",
+              "if-no-files-found": "warn",
+              "retention-days": "14"
+            }
+          },
+          {
+            "name": "Yamllint (relaxed)",
+            "run": null
+          },
+          {
+            "name": "Release tag provenance check",
+            "run": "ba2bf08bfe8f367aa1f9453af3fcba90ee493e36c5d7c26b6e1e6610e84f3616"
+          },
+          {
+            "name": "STOCK image safety policy",
+            "run": null
+          },
+          {
+            "name": "STOCK and EXPAND config difference allowlist",
+            "run": null
+          },
+          {
+            "name": "Local DNS ingress and V29 gate wiring",
+            "run": null
+          },
+          {
+            "name": "AX6 NSS build lock check",
+            "run": null
+          },
+          {
+            "name": "Obsolete NSS config symbol check",
+            "run": null
+          },
+          {
+            "name": "AX6 NSS selected feed coverage check",
+            "run": null
+          },
+          {
+            "name": "AX6 unwanted package guard",
+            "run": null
+          },
+          {
+            "name": "Genmini C2 slim config and FullCone guard",
+            "run": null
+          },
+          {
+            "name": "ZRAM config dependency check",
+            "run": null
+          },
+          {
+            "name": "ECM offload policy check",
+            "run": null
+          },
+          {
+            "name": "Ath11k NSS peer statistics gate check",
+            "run": null
+          },
+          {
+            "name": "AX6 stock SMEM nvmem compatibility gate check",
+            "run": null
+          },
+          {
+            "name": "IPv4 interface invariant check",
+            "run": null
+          },
+          {
+            "name": "Kconfig assignment consistency check",
+            "run": null
+          },
+          {
+            "name": "Package repository ownership check",
+            "run": null
+          },
+          {
+            "name": "WiFi compatibility defaults check",
+            "run": null
+          },
+          {
+            "name": "Scenario policy ownership check",
+            "run": null
+          },
+          {
+            "name": "Router maintenance script safety check",
+            "run": null
+          },
+          {
+            "name": "Build dependency installation policy check",
+            "run": null
+          },
+          {
+            "name": "IRQ policy ownership check",
+            "run": null
+          },
+          {
+            "name": "NSS pbuf runtime application check",
+            "run": null
+          },
+          {
+            "name": "NSS .config conflict check (merged with nss-extra)",
+            "run": null
+          }
+        ]
+      }
+    }
+  },
+  "sync-check.yml": {
+    "name": "Sync upstream check",
+    "on": {
+      "schedule": [
+        {
+          "cron": "0 1 * * 1"
+        }
+      ],
+      "workflow_dispatch": ""
+    },
+    "permissions": {
+      "contents": "read"
+    },
+    "jobs": {
+      "check": {
+        "runs-on": "ubuntu-22.04",
+        "timeout-minutes": "15",
+        "steps": [
+          {
+            "uses": "actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+            "with": {
+              "persist-credentials": "false"
+            }
+          },
+          {
+            "name": "Probe upstream HEAD",
+            "id": "probe",
+            "run": null
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,17 +1,19 @@
 require "yaml"
-require "yaml"
-f = ARGV[0] || "/etc/openclash/config/el1si7d_doggygosubs.yaml"
+f = ARGV.fetch(0)
 v = YAML.load_file(f)
+raise unless v.is_a?(Hash) && v["dns"].is_a?(Hash)
+groups = v.fetch("proxy-groups", [])
+raise unless groups.is_a?(Array) && groups.all? { |g| g.is_a?(Hash) }
 
 # V25: DoT fix + fb fix + rules. No DNS server replacement.
-doh = {"tls://223.5.5.5#skip-cert-verify=true"=>"https://223.5.5.5/dns-query#skip-cert-verify=true","tls://dot.pub#skip-cert-verify=true"=>"https://dns.alidns.com/dns-query#skip-cert-verify=true","tls://dns.alidns.com#skip-cert-verify=true"=>"https://dns.alidns.com/dns-query#skip-cert-verify=true","tls://dns.adguard.com:853"=>"https://dns.adguard.com/dns-query","tls://8.8.4.4:853"=>"https://dns.google/dns-query","tls://8.8.8.8:853"=>"https://dns.google/dns-query","tls://1.1.1.1:853"=>"https://cloudflare-dns.com/dns-query","tls://1.0.0.1:853"=>"https://cloudflare-dns.com/dns-query"}
+doh = {"tls://223.5.5.5#skip-cert-verify=true"=>"https://223.5.5.5/dns-query","tls://dot.pub#skip-cert-verify=true"=>"https://dns.alidns.com/dns-query","tls://dns.alidns.com#skip-cert-verify=true"=>"https://dns.alidns.com/dns-query","tls://dns.adguard.com:853"=>"https://dns.adguard.com/dns-query","tls://8.8.4.4:853"=>"https://dns.google/dns-query","tls://8.8.8.8:853"=>"https://dns.google/dns-query","tls://1.1.1.1:853"=>"https://cloudflare-dns.com/dns-query","tls://1.0.0.1:853"=>"https://cloudflare-dns.com/dns-query"}
 ["nameserver","proxy-server-nameserver","fallback"].each{|s| next unless v["dns"][s].is_a?(Array); v["dns"][s].map!{|e| doh[e.to_s.strip] || e}}
 
 v["profile"]||={}
 v["profile"]["store-selected"]=true
-v["proxy-groups"].each{|g| g["type"]="select" if g["type"]=="fallback"}
-ut=v["proxy-groups"].select{|g|g["type"]=="url-test"}.map{|g|g["name"]}
-v["proxy-groups"].each{|p| next unless p["type"]=="select"; mv=[]; ut.each{|n| mv<<n if p["proxies"].delete(n)}; p["proxies"].concat(mv) unless mv.empty?}
+groups.each{|g| g["type"]="select" if g["type"]=="fallback"}
+ut=groups.select{|g|g["type"]=="url-test"}.map{|g|g["name"]}
+groups.each{|p| next unless p["type"]=="select" && p["proxies"].is_a?(Array); mv=[]; ut.each{|n| mv<<n if p["proxies"].delete(n)}; p["proxies"].concat(mv) unless mv.empty?}
 
 r=v["rules"]||[]
 r.reject!{|x| x.to_s.match?(/uzhanw|liangzizy|baofeng|lfthirtytwo|huohua|haiju|ikanbot|gifshow|cacec\.com\.cn|lzcdn/)}
@@ -25,7 +27,7 @@ v["rules"]=r.uniq
 # them from every group or the default group dials a dead local port.
 if v["proxies"].is_a?(Array)
   info_names = v["proxies"].select { |p| p["server"].to_s == "127.0.0.1" && p["port"].to_i == 1234 }.map { |p| p["name"] }
-  v["proxy-groups"].each do |g|
+  groups.each do |g|
     next unless g["proxies"].is_a?(Array)
     g["proxies"].reject! { |pn| info_names.include?(pn) }
   end
@@ -48,7 +50,10 @@ end
   v["dns"][s].map! { |e| e.to_s.gsub("https://doh.pub/dns-query", "https://dns.alidns.com/dns-query") }
 end
 
-v["dns"]["respect-rules"] = true
+# Do not introduce a resolver loop if a subscription has no independent bootstrap.
+if v["dns"]["proxy-server-nameserver"].is_a?(Array) && !v["dns"]["proxy-server-nameserver"].empty?
+  v["dns"]["respect-rules"] = true
+end
 nsdoh = {"223.5.5.5"=>"https://223.5.5.5/dns-query", "119.29.29.29"=>"https://dns.alidns.com/dns-query"}
 if v["dns"]["nameserver"].is_a?(Array)
   v["dns"]["nameserver"].map!{|e| nsdoh[e.to_s.strip] || e}
@@ -70,7 +75,7 @@ v["dns"]["nameserver-policy"].merge!({
   "+.play.google.com"=>"https://dns.google/dns-query",
   "+.xn--ngstr-lra8j.com"=>"https://dns.google/dns-query"
 })
-grp = (v["proxy-groups"].find{|g| g["type"]=="select"} || {})["name"]
+grp = (groups.find{|g| g["type"]=="select"} || {})["name"]
 if grp
   [
     "DOMAIN-SUFFIX,services.googleapis.cn",
@@ -93,5 +98,4 @@ end
 v["ntp"] = {} unless v["ntp"].is_a?(Hash)
 v["ntp"]["enable"] = false
 
-File.open(f,"w"){|x| YAML.dump(v,x)}
-puts "V29: DoT->DoH + DNS respect-rules + Google policy/rules + SafeBrowsing proxy override. fb=#{v["proxy-groups"].count{|g|g["type"]=="fallback"}}"
+File.open(f,"w",0o600){|x| YAML.dump(v,x)}

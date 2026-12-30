@@ -1,0 +1,625 @@
+#!/bin/bash -p
+# Do not pass inherited proxy settings, startup hooks, tokens or caller options
+# to package or service helpers. The second shell starts with an empty env.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exec -c /bin/bash -p -c 'source /usr/libexec/ax6-openclash-transaction "$@"' ax6-tx "$@"
+fi
+# Firmware-owned coordinator. No user-selected command, script, package or URL.
+set -euo pipefail
+umask 077
+export HOME=/ LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+unset OPKG_CONF_DIR IPKG_INSTROOT IPKG_NO_SCRIPT OPKG_OFFLINE_ROOT
+pkg=luci-app-openclash
+root=/etc/ax6-openclash-transaction
+jobs=/var/run/ax6-openclash-jobs
+key=/rom/etc/ax6-openclash-update.pub
+channel=/rom/etc/ax6-openclash-channel
+init=/etc/init.d/openclash
+intent=/tmp/ax6-openclash-stop.token
+state=$root/state
+slot=$root/bundle
+review=$root/review
+phase=none
+armed=0
+active=0 expected=absent
+hash=none
+die() { printf 'AX6 plugin: %s [%s]\n' "$1" "$phase" >&2; exit 1; }
+regular() { [[ -f $1 && ! -L $1 ]]; }
+digest() { local h; h=$(sha256sum "$1") || return 1; printf '%s\n' "${h%% *}"; }
+safe_dir() {
+    [[ ! -L $1 ]] || die 'directory link'
+    [[ -d $1 ]] || mkdir -m 700 "$1"
+    [[ -d $1 && ! -L $1 && -O $1 ]] || die 'directory owner'
+}
+publish() {
+    phase=$1
+    printf 'v1 %s %s %s %s %s %s\n' "$tx" "$phase" "$origin" "$active" "$expected" "$hash" > "$root/state.next"
+    mv -f "$root/state.next" "$state"
+    sync
+}
+finish() {
+    publish "final-$1"
+    retire "$1"
+}
+retire() {
+    # A legitimate start can update UCI. Do not restore over a running
+    # service or keep S99 blocked merely because a start receipt was lost.
+    if [[ $1 == start-unconfirmed && $work != "$review" ]]; then
+        [[ ! -e $review && ! -L $review ]] || die 'previous review'
+        mv "$work" "$review"
+        sync
+    fi
+    printf 'v1 %s %s %s %s\n' "$tx" "$1" "$before" "$after" > "$root/result.next"
+    mv -f "$root/result.next" "$root/result"
+    sync
+    rm -f "$state"
+    sync
+    if [[ $work != "$review" ]]; then rm -rf "$work"; fi
+    printf 'AX6 plugin: %s\n' "$1"
+}
+token() {
+    local line tail
+    [[ ! -L $intent ]] || return 1
+    if [[ ! -e $intent ]]; then echo absent; return; fi
+    regular "$intent" || return 1
+    { IFS= read -r line || return 1
+      if IFS= read -r tail || [[ -n $tail ]]; then return 1; fi
+    } < "$intent"
+    [[ $line =~ ^[0-9]+\ [1-9][0-9]*$ ]] || return 1
+    echo "${line/ /:}"
+}
+# opkg's own lock is authoritative. Never delete it or force postinstall.
+op() { /bin/opkg -o / -f /etc/opkg.conf "$@"; }
+validate_opkg() {
+    local conf ram=/tmp/usr/lib/opkg/status
+    local -a configs=()
+    [[ -x /bin/opkg && ! -x /usr/bin/apk ]] || die 'only the reviewed opkg image is supported'
+    regular /etc/opkg.conf || die 'no main configuration'
+    for conf in /etc/opkg.conf /etc/opkg/*.conf; do
+        [[ -e $conf || -L $conf ]] || continue
+        regular "$conf" || die 'configuration path'
+        configs+=("$conf")
+    done
+    # The target opkg loads all destinations even for one local package.
+    # Keep root first, scan ram as well, reject unreviewed destinations.
+    awk '
+        !NF || $1 ~ /^#/ {next}
+        $1=="dest" && NF==3 && $2=="root" && $3=="/" && !root && !ram {root++; next}
+        $1=="dest" && NF==3 && $2=="ram" && $3=="/tmp" && root && !ram {ram++; next}
+        $1=="option" && $2 ~ /^(overlay_root|check_signature|signature_type|download_signature)$/ {next}
+        $1 ~ /^(lists_dir|src|src\/gz|arch)$/ {next}
+        {bad=1}
+        END {exit (root!=1 || bad)}
+    ' "${configs[@]}" || die 'unreviewed opkg configuration'
+    if [[ -e $ram || -L $ram ]]; then
+        regular "$ram" || die 'ram package database'
+        awk '($1=="Package:" && $2=="luci-app-openclash") ||
+             ($1=="Status:" && $4=="unpacked") {exit 1}' "$ram" || die 'ram package conflict'
+    fi
+    # Do not let a local upgrade configure another unpacked package.
+    regular /usr/lib/opkg/status || die 'missing database'
+    awk -v repair="${1:-0}" '$1=="Package:" {pkg=$2}
+        $1=="Status:" && $4=="unpacked" && !(repair && pkg=="luci-app-openclash") {exit 1}' /usr/lib/opkg/status
+}
+installed() {
+    local result
+    result=$(op status "$pkg") || return 1
+    awk -v v="$1" '$1=="Package:" {n++; ok+=($2=="luci-app-openclash")}
+        $1=="Version:" {versions++; versions_ok+=("v" $2=="v" v)}
+        $1=="Status:" {s++; good+=($2=="install" && ($3=="ok" || $3=="user") && $4=="installed")}
+        END {exit !(n==1 && ok==1 && s==1 && good==1 && versions==1 && versions_ok==1)}' <<< "$result"
+}
+# Reject a readable-by-others user config rather than copying it into
+# a new installation. A local administrator can explicitly restrict its mode.
+guard() {
+    /usr/sbin/ax6-guard admit </dev/null >/dev/null 2>&1 || die 'metadata gate refused'
+}
+# A ROM enrollment must never fall back to the online bootstrap key when
+# persistent state is lost. The caller holds fd 4, except for read-only check.
+select_publisher() {
+    local path
+    for path in /rom/etc/ax6-guard-authority.pub /rom/etc/ax6-guard-witness.pub "$root/trust" "$root/trust.head"; do
+        if [[ -e $path || -L $path ]]; then
+            key=$(/usr/libexec/ax6-guard-trust select </dev/null) || die 'publisher held'
+            [[ $key =~ ^/etc/ax6-openclash-transaction/trust/([1-9]|[12][0-9]|3[0-2])/publisher\.pub$ ]] ||
+                die 'publisher selection'
+            /usr/sbin/ax6-guard secrets </dev/null >/dev/null 2>&1 || die 'credentials held'
+            return 0
+        fi
+    done
+}
+# An interrupted publish can leave valid recovery data without a primary
+# journal. An unattended retry must never discard or adopt that material.
+no_orphan() {
+    [[ ! -e $root/state.next && ! -L $root/state.next &&
+       ! -e $root/result.next && ! -L $root/result.next ]] || die 'incomplete receipt'
+    if [[ ! -e $state && ! -L $state ]]; then
+        [[ ! -e $slot && ! -L $slot ]] || die 'orphan bundle'
+    fi
+}
+previous_result() {
+    local tag request label v1 v2 more
+    if [[ ! -e $root/result && ! -L $root/result ]]; then return 0; fi
+    regular "$root/result" || die 'previous result'
+    ls -ldn "$root/result" | awk '$1!="-rw-------" || $2!=1 || $3 || $4 || $5>128 { exit 1 }' ||
+        die 'previous result metadata'
+    read -r tag request label v1 v2 more < "$root/result" || die 'previous result'
+    [[ $tag == v1 && $request =~ ^[0-9a-f]{32}$ && $label =~ ^(committed|rolled-back|unchanged)(-stopped)?$ &&
+       $v1 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $v2 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -z $more ]] ||
+        die 'previous result needs review'
+    printf 'v1 %s %s %s %s\n' "$request" "$label" "$v1" "$v2" |
+        cmp -s - "$root/result" || die 'previous result'
+}
+private_config() {
+    local path=/etc/config/openclash line mode links uid gid
+    [[ ! -L /etc && ! -L /etc/config && ! -L $path ]] || die 'config link'
+    [[ -e $path ]] || die 'missing config'
+    regular "$path" || die 'config type'
+    line=$(ls -ldn "$path") || die 'config metadata'
+    read -r mode links uid gid _ <<< "$line"
+    [[ $mode:$links:$uid:$gid == -rw-------:1:0:0 ]] || die 'config requires private mode'
+}
+fetch() {
+    local name=$1 dest=$2 address limit=50331648 n status
+    [[ $name == *.ipk ]] || limit=131072
+    if [[ -e $channel || -L $channel ]]; then
+        regular "$channel" || die 'channel'
+        IFS= read -r address < "$channel"
+        [[ $address =~ ^https://[A-Za-z0-9./_-]+$ ]] || die 'invalid channel'
+        printf '%s\n' "$address" | cmp -s - "$channel" || die 'channel framing'
+        status=$(curl -q --proto '=https' --noproxy '*' --proxy '' --max-redirs 0 \
+            --fail --silent --connect-timeout 10 --max-time 150 --max-filesize "$limit" \
+            -o "$dest" --write-out '%{http_code}' -- "$address/$name") || die 'channel unavailable'
+        [[ $status == 200 ]] || die 'channel response'
+    else
+        regular "/tmp/ax6-openclash-incoming/$name" || die 'no approved inbox'
+        n=$(wc -c < "/tmp/ax6-openclash-incoming/$name")
+        (( n <= limit )) || die 'inbox size'
+        cp "/tmp/ax6-openclash-incoming/$name" "$dest"
+    fi
+}
+validate_plan() {
+    local schema extra kind mode old new path dir count=0
+    require_nonroot_plan
+    [[ $hash == "$(<"$approved")" ]] || die 'unapproved non-root plan'
+    regular "$key" && regular "$work/plan" && regular "$work/plan.sig" || die 'release material'
+    usign -V -p "$key" -m "$work/plan" -x "$work/plan.sig" || die 'signature'
+    [[ $(digest "$work/plan") == "$hash" ]] || die 'plan changed'
+    : > "$tmp/paths"; : > "$tmp/old.sum"; : > "$tmp/new.sum"; : > "$tmp/keep"
+    {
+        read -r schema before after oldsha newsha footprint extra
+        [[ $schema == AX6-IPK-NONROOT-2 && -z $extra && $before =~ ^[0-9]+\.[0-9]+\.[0-9]+$ &&
+            $after =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $footprint =~ ^[1-9][0-9]{0,7}$ &&
+            $oldsha =~ ^[0-9a-f]{64}$ && $newsha =~ ^[0-9a-f]{64}$ ]] || die 'plan header'
+        awk -v a="$before" -v b="$after" 'BEGIN {
+            split(a,x,"[.]"); split(b,y,"[.]")
+            for (i=1; i<=3; i++) if (x[i]+0!=y[i]+0) exit !(x[i]+0<y[i]+0)
+            exit 1
+        }' || die 'non-forward version'
+        while read -r kind mode old new path extra; do
+            [[ $path =~ ^/(etc|usr|www)/[A-Za-z0-9_./+@-]+$ && $path != *..* && $path != *//* &&
+                $old =~ ^[0-9a-f]{64}$ && $new =~ ^[0-9a-f]{64}$ &&
+                $mode =~ ^(644|755)$ && -z $extra ]] || die 'plan row'
+            dir=$path
+            while [[ -n $dir ]]; do
+                [[ ! -L $dir ]] || die 'link in payload path'
+                dir=${dir%/*}
+            done
+            printf '%s\n' "$path" >> "$tmp/paths"
+            case "$kind:$path" in
+                keep:/etc/openclash/*|keep:/etc/config/openclash|keep:/etc/uci-defaults/luci-openclash)
+                    printf '%s %s %s\n' "$old" "$new" "$path" >> "$tmp/keep" ;;
+                check:/etc/init.d/openclash|check:/usr/*|check:/www/*)
+                    printf '%s  %s\n' "$old" "$path" >> "$tmp/old.sum"
+                    printf '%s  %s\n' "$new" "$path" >> "$tmp/new.sum" ;;
+                *) die 'payload class' ;;
+            esac
+            count=$((count+1))
+        done
+    } < "$work/plan"
+    [[ $count == 200 && $(digest "$tmp/paths") == e7d4ae0ecac80373d5e0e5e0ea4f562cdd57dd6bd73855479a4a7d3f18af3128 ]] || die 'unexpected inventory'
+    sort -u "$tmp/paths" > "$tmp/sorted"
+    cmp -s "$tmp/paths" "$tmp/sorted" || die 'inventory order'
+    regular "$work/old.ipk" && [[ $(digest "$work/old.ipk") == "$oldsha" ]] || die 'rollback package'
+}
+verify_tree() {
+    local side=$1 ver=$2 kind mode path
+    local -a paths=()
+    installed "$ver" || return 1
+    regular "/usr/lib/opkg/info/$pkg.list" || return 1
+    sort "/usr/lib/opkg/info/$pkg.list" > "$tmp/list" || return 1
+    cmp -s "$tmp/list" "$tmp/paths" || return 1
+    sha256sum -c "$tmp/$side.sum" >/dev/null || return 1
+    : > "$tmp/modes"
+    while read -r kind mode _ _ path; do
+        [[ $kind == check ]] || continue
+        regular "$path" || return 1
+        paths+=("$path")
+        printf '%s %s\n' "$mode" "$path" >> "$tmp/modes" || return 1
+    done < "$work/plan"
+    # No stat applet on this ROM. All names are whitespace-free and ordered.
+    ls -ldn "${paths[@]}" | awk '$3!=0 || $4!=0 {exit 1}
+        {print $1=="-rwxr-xr-x"?"755":($1=="-rw-r--r--"?"644":"bad"), $NF}' |
+        cmp -s - "$tmp/modes"
+}
+unchanged() {
+    local line mode links uid gid
+    [[ $1 == "$2" && $1 == "$3" ]] || return 1
+    line=$(ls -ldn "$4") || return 1
+    read -r mode links uid gid _ <<< "$line"
+    [[ $mode:$links:$uid:$gid == -rw-r--r--:1:0:0 ]]
+}
+reserve_snapshot() {
+    local a b file line n total=0 largest=0
+    while read -r a b file; do
+        [[ -e $file || -L $file ]] || continue
+        regular "$file" || die 'mutable entry'
+        line=$(ls -ldn "$file")
+        read -r _ _ _ _ n _ <<< "$line"
+        [[ $n =~ ^[0-9]+$ ]] || die 'mutable size'
+        if (( n > 65536 )) && unchanged "$a" "$b" "$(digest "$file")" "$file"; then continue; fi
+        total=$((total+n+4096))
+        if (( n > largest )); then largest=$n; fi
+    done < "$tmp/keep"
+    check_capacity "$((total+largest+$(wc -c < "$work/old.ipk")+262144))"
+}
+check_capacity() {
+    local kb
+    kb=$(df -k "$root" | awk 'END {print $(NF-2)}')
+    [[ $kb =~ ^[0-9]+$ ]] && (( kb > (footprint+${1:-0})/1024 + 4096 )) || die 'overlay reserve'
+}
+snapshot() {
+    local a b file i=0 val
+    : > "$work/keep"
+    while read -r a b file; do
+        i=$((i+1))
+        if [[ ! -e $file && ! -L $file ]]; then
+            val=missing
+        else
+            regular "$file" || die 'mutable entry'
+            val=$(digest "$file")
+            if unchanged "$a" "$b" "$val" "$file"; then
+                val="default-$val"
+            else
+                cp -p "$file" "$work/user.$i"
+                cmp -s "$file" "$work/user.$i" || die 'snapshot changed'
+            fi
+        fi
+        printf '%s %s\n' "$val" "$file" >> "$work/keep"
+    done < "$tmp/keep"
+    digest "$work/keep" > "$work/keep.sha"
+    # Local association for later inspection. This is not a release signature.
+    printf 'v1 %s %s %s\n' "$tx" "$hash" "$(<"$work/keep.sha")" > "$work/receipt.bound"
+}
+# Validate the full snapshot before opkg rollback or any per-file replacement.
+# receipt.bound detects a mixed-up snapshot, not a hostile root writer.
+validate_saved() {
+    local val path actual a b i=0 kh meta perm links owner group found=0
+    regular "$work/keep" && regular "$work/keep.sha" && regular "$work/receipt.bound" ||
+        die 'unbound snapshot'
+    kh=$(digest "$work/keep") || die 'snapshot digest'
+    printf '%s\n' "$kh" | cmp -s - "$work/keep.sha" || die 'snapshot integrity'
+    printf 'v1 %s %s %s\n' "$tx" "$hash" "$kh" | cmp -s - "$work/receipt.bound" ||
+        die 'foreign snapshot'
+    : > "$tmp/canonical"
+    : > "$tmp/files.sum"
+    while read -r a b path; do
+        i=$((i+1))
+        read -r val actual <&5 || die 'short snapshot'
+        [[ $path == "$actual" && ! -L $path && ( ! -e $path || -f $path ) ]] || die 'mutable path'
+        printf '%s %s\n' "$val" "$actual" >> "$tmp/canonical" || die 'snapshot check'
+        if [[ $path == /etc/config/openclash ]]; then
+            found=1
+            [[ $val =~ ^[a-f0-9]{64}$ ]] || die 'private snapshot missing'
+            regular "$work/user.$i" || die 'private snapshot'
+            meta=$(ls -ldn "$work/user.$i") || die 'snapshot metadata'
+            read -r perm links owner group _ <<< "$meta"
+            [[ $perm:$links:$owner:$group == -rw-------:1:0:0 ]] || die 'private snapshot mode'
+        fi
+        if [[ $val == missing ]]; then continue; fi
+        if [[ $val == default-* ]]; then
+            [[ $val == "default-$a" && $a == "$b" ]] || die 'default identity'
+            continue
+        fi
+        [[ $val =~ ^[0-9a-f]{64}$ ]] && regular "$work/user.$i" || die 'saved entry'
+        printf '%s  %s\n' "$val" "$work/user.$i" >> "$tmp/files.sum" || die 'snapshot check'
+    done < "$tmp/keep" 5< "$work/keep"
+    [[ $found == 1 ]] && cmp -s "$tmp/canonical" "$work/keep" &&
+        sha256sum -c "$tmp/files.sum" >/dev/null || die 'saved contents'
+}
+user_files() {
+    local action=$1 val path actual a b i=0 staged
+    validate_saved
+    while read -r a b path; do
+        i=$((i+1))
+        read -r val actual <&5
+        [[ $path == "$actual" && ! -L $path && ( ! -e $path || -f $path ) ]] || die 'mutable path'
+        if [[ $val == missing ]]; then
+            if [[ $action == restore ]]; then rm -f "$path"; fi
+            [[ ! -e $path ]] || die 'unexpected mutable file'
+        elif [[ $val == default-* ]]; then
+            regular "$path" && unchanged "$a" "$b" "${val#default-}" "$path" &&
+                [[ $(digest "$path") == "$a" ]] || die 'canonical file changed'
+        else
+            if [[ $action == restore ]]; then
+                # Stage only inside the private snapshot. A previous interrupted
+                # copy cannot collide with a live filename or block this retry.
+                staged=$(mktemp -d "$work/.restore.XXXXXX")
+                cp -p "$work/user.$i" "$staged/file"
+                cmp -s "$staged/file" "$work/user.$i" || die 'staging changed'
+                mv -f "$staged/file" "$path"
+                rm -rf "$staged"
+            fi
+            regular "$path" && cmp -s "$path" "$work/user.$i" || die 'mutable file changed'
+        fi
+    done < "$tmp/keep" 5< "$work/keep"
+    private_config
+}
+running() {
+    local doc kp up
+    doc=$(ubus -t 3 call service list '{"name":"openclash"}') || return 2
+    if kp=$(pidof clash); then
+        [[ $kp =~ ^[1-9][0-9]*$ ]] || return 2
+        up=$(jsonfilter -e '@.openclash.instances.openclash.pid' <<< "$doc") || return 2
+        [[ $kp == "$up" && $(jsonfilter -e '@.openclash.instances.openclash.running' <<< "$doc") == true ]] || return 2
+        return 0
+    else
+        [[ $? == 1 ]] || return 2
+        jsonfilter -e '@' <<< "$doc" >/dev/null || return 2
+        # No retained instance may be waiting for a respawn.
+        if jsonfilter -e '@.openclash.instances.openclash' <<< "$doc" >/dev/null 2>&1; then return 2; fi
+        return 1
+    fi
+}
+stopped() {
+    if running; then die 'core still present'; else [[ $? == 1 ]] || die 'unknown service state'; fi
+}
+admit() {
+    local bootfile=/proc/sys/kernel/random/boot_id
+    safe_dir "$jobs"
+    [[ ! -L $jobs/lock ]] || die 'job lock'
+    exec 9>>/var/lock/procd_openclash.lock
+    flock -n 9 || die 'service busy'
+    exec 6>>"$jobs/lock"
+    flock -n 6 || die 'job admission busy'
+    if [[ -e $jobs/state || -L $jobs/state ]]; then
+        regular "$jobs/state" || die 'job state'
+        printf 'ax6-v1 %s idle absent 0 -\nend\n' "$(<"$bootfile")" |
+            cmp -s - "$jobs/state" || die 'pending or active jobs'
+    fi
+    [[ ! -e /tmp/lock/openclash_subs.pending && ! -L /tmp/lock/openclash_subs.pending &&
+       ! -e /tmp/lock/openclash_subs.pending.failed && ! -L /tmp/lock/openclash_subs.pending.failed ]] || die 'subscription unfinished'
+    [[ /proc/self/fd/4 -ef $root/lock ]] || die 'transaction lock changed'
+    expected=$(token)
+    guard
+    select_publisher
+    private_config
+    if running; then
+        [[ $(uci -q get openclash.config.enable) == 1 ]] || die 'unknown enable'
+        active=1
+    else
+        [[ $? == 1 ]] || die 'ambiguous core'
+    fi
+    rm -f "$root/cancel"
+    # A waiting process inherits no service or job lock. opkg inherits fd 4,
+    # so even a killed parent cannot overlap a still-running writer.
+    ( trap - EXIT; trap '' HUP; exec 4>&- 6>&- 9>&-
+      exec /usr/libexec/ax6-openclash-transaction watch "$tx"
+    ) </dev/null >/dev/null 2>&1 &
+    publish stopping
+    flock -u 6 && flock -u 9 || die "admission unlock"
+    exec 6>&- 9>&-
+}
+resume() {
+    local label=$1
+    if [[ $active == 1 && $origin == "$boot" ]]; then
+        if [[ -e $root/cancel ]]; then finish "$label-stopped"; return; fi
+        if [[ $phase == stopped ]]; then publish restoring-service; else publish resuming; fi
+        [[ $(token) == "$expected" ]] || die 'stop token lost'
+        AX6_PLUGIN_TX=$tx AX6_JOB_STOP_EXPECTED=${expected/:/ } "$init" start 4>&- || die 'start result uncertain'
+        # service_started releases fd 1000 while waiting. Reacquire the
+        # same lock for the final decision so a late stop cannot be lost.
+        exec 9>>/var/lock/procd_openclash.lock
+        flock -n 9 || die 'service changed during start'
+        [[ ! -e $root/cancel && ! -L $root/cancel && $(token) == "$expected" ]] ||
+            die 'cancel or stop during start'
+        running || die 'core not confirmed'
+        private_config
+    fi
+    finish "$label"
+}
+defaults_intact() {
+    local val path
+    while read -r val path; do
+        [[ $val == default-* ]] || continue
+        regular "$path" && [[ $(digest "$path") == "${val#default-}" ]] || return 1
+    done < "$work/keep"
+}
+rollback() {
+    [[ /proc/self/fd/4 -ef $root/lock ]] || die 'transaction lock changed'
+    validate_saved
+    publish rollback
+    stopped
+    validate_opkg 1
+    validate_plan
+    if ! verify_tree old "$before" || ! defaults_intact; then
+        if op status "$pkg" | grep -Fx "Version: $before" >/dev/null; then
+            op --force-reinstall install "$work/old.ipk"
+        else
+            op --force-downgrade install "$work/old.ipk"
+        fi
+    fi
+    user_files restore
+    verify_tree old "$before" || die 'rollback verification'
+    resume rolled-back
+}
+cleanup() {
+    local status=$?
+    trap - EXIT
+    if [[ $status != 0 && $armed == 1 && $phase == installing ]]; then
+        rollback
+    elif [[ $phase == none && -n ${work:-} && ! -e $state ]]; then
+        rm -rf "$work"
+    fi
+    rm -rf "$tmp"
+    exit "$status"
+}
+
+[[ $EUID == 0 && $# -ge 1 && $# -le 2 ]] || exit 64
+# Only a plan digest pinned by this read-only image may install OR
+# roll back a package. This image ships no such channel. Never replay a
+# pre-migration slot or hide its journal when the channel is absent.
+approved=/rom/etc/ax6-openclash-approved-v2.sha256
+require_nonroot_plan() {
+    regular "$approved" && grep -Eq '^[0-9a-f]{64}$' "$approved" &&
+        [[ $(wc -c < "$approved") == 65 ]] ||
+        die 'non-root update disabled: reviewed ROM plan required'
+}
+case "$1:$#" in
+    check:1)
+        require_nonroot_plan
+        guard
+        no_orphan
+        previous_result
+        select_publisher
+        regular "$key" && [[ -x /bin/opkg && ! -x /usr/bin/apk && ! -e $state && ! -L $state && ! -e $review && ! -L $review ]] &&
+            { regular "$channel" || regular /tmp/ax6-openclash-incoming/plan; } || exit 1
+        exit 0 ;;
+    recover:1) [[ -e $state || -L $state || -e $slot || -L $slot ||
+                   -e $root/state.next || -L $root/state.next ||
+                   -e $root/result.next || -L $root/result.next ]] || exit 0 ;;
+    apply:1) tx=$(</proc/sys/kernel/random/uuid); tx=${tx//-/} ;;
+    apply:2|watch:2) tx=$2; [[ $tx =~ ^[0-9a-f]{32}$ ]] || exit 64 ;;
+    *) exit 64 ;;
+esac
+require_nonroot_plan
+safe_dir "$root"
+[[ $(ls -ldn "$root" | awk '{print $1,$3,$4}') == 'drwx------ 0 0' ]] || die 'unsafe storage'
+[[ ! -L $root/lock && ! -L $slot && ! -L $root/state.next && ! -L $root/result.next &&
+   ( ! -e $root/lock || -f $root/lock ) && ( ! -e $root/state.next || -f $root/state.next ) &&
+   ( ! -e $root/result.next || -f $root/result.next ) ]] || die 'transaction link'
+exec 4>>"$root/lock"
+if [[ $1 == watch ]]; then flock 4; else flock -n 4 || exit 75; fi
+[[ /proc/self/fd/4 -ef $root/lock ]] || die 'transaction lock changed'
+no_orphan
+cache=/tmp/ax6-openclash-tx
+safe_dir "$cache"
+[[ $(ls -ldn "$cache" | awk '{print $1,$3,$4}') == 'drwx------ 0 0' ]] || die 'unsafe cache'
+tmp=$cache/current
+[[ ! -L $tmp ]] || die 'temporary link'
+rm -rf "$tmp"
+mkdir -m 700 "$tmp"
+trap cleanup EXIT
+boot=$(</proc/sys/kernel/random/boot_id)
+if [[ $1 == recover || $1 == watch ]]; then
+    if [[ ! -e $state && ! -L $state ]]; then exit 0; fi
+    regular "$state" || die 'journal'
+    read -r schema tx phase origin active expected hash extra < "$state"
+    [[ $schema == v1 && $tx =~ ^[0-9a-f]{32}$ && $origin =~ ^[0-9a-f-]{36}$ &&
+        $active =~ ^[01]$ && $expected =~ ^(absent|[0-9]+:[0-9]+)$ &&
+        $hash =~ ^[0-9a-f]{64}$ && -z $extra ]] || die 'journal shape'
+    printf 'v1 %s %s %s %s %s %s\n' "$tx" "$phase" "$origin" "$active" "$expected" "$hash" |
+        cmp -s - "$state" || die 'torn journal'
+    [[ $1 != watch || $tx == "$2" ]] || exit 0
+    select_publisher
+    validate_opkg 1
+    work=$slot
+    if [[ $phase == final-start-unconfirmed && ! -e $work && ! -L $work ]]; then
+        work=$review
+    fi
+    [[ -d $work && ! -L $work ]] || die 'missing transaction'
+    [[ $(ls -ldn "$work" | awk '{print $1,$3,$4}') == 'drwx------ 0 0' ]] || die 'unsafe bundle'
+    validate_plan
+    case "$phase" in
+        installing|rollback) rollback ;;
+        final-unchanged|final-unchanged-stopped|final-committed|final-committed-stopped|final-rolled-back|final-rolled-back-stopped|final-stop-unconfirmed|final-start-unconfirmed)
+            case "$phase" in
+                final-committed*) verify_tree new "$after" || die 'committed tree' ;;
+                final-rolled-back*) verify_tree old "$before" || die 'rollback tree' ;;
+                final-unchanged*|final-stop-unconfirmed) verify_tree old "$before" || die 'old payload' ;;
+                *) verify_tree old "$before" || verify_tree new "$after" || die 'unknown payload' ;;
+            esac
+            case "$phase" in
+                final-committed*|final-rolled-back*)
+                    if ! (user_files check); then
+                        finish start-unconfirmed
+                        exit 1
+                    fi ;;
+            esac
+            retire "${phase#final-}" ;;
+
+        stopped)
+            verify_tree old "$before" || die 'old payload'
+            stopped
+            resume unchanged ;;
+        stopping) verify_tree old "$before" || die 'old payload'; finish stop-unconfirmed; exit 1 ;;
+        restoring-service)
+            verify_tree old "$before" || die 'old payload'
+            finish stop-unconfirmed
+            exit 1 ;;
+        resuming)
+            verify_tree old "$before" || verify_tree new "$after" || die 'unconfirmed payload'
+            finish start-unconfirmed
+            exit 1 ;;
+        *) die 'unknown phase' ;;
+    esac
+    exit 0
+fi
+
+[[ ! -e $state && ! -L $state ]] || die 'recover first'
+[[ ! -e $review && ! -L $review ]] || die 'check retained start snapshot before another update'
+regular "$key" || die 'release trust unavailable'
+# Preserve the existing busy/review result under FD 4 before checking metadata.
+guard
+previous_result
+select_publisher
+validate_opkg
+origin=$boot
+private_config
+work=$tmp/download
+mkdir -m 700 "$work"
+fetch plan "$work/plan"
+fetch plan.sig "$work/plan.sig"
+hash=$(digest "$work/plan")
+usign -V -p "$key" -m "$work/plan" -x "$work/plan.sig"
+fetch old.ipk "$work/old.ipk"
+validate_plan
+fetch new.ipk "$tmp/new.ipk"
+[[ $(digest "$tmp/new.ipk") == "$newsha" ]] || die 'new package'
+verify_tree old "$before" || die 'installed payload'
+reserve_snapshot
+validate_opkg
+op --noaction install "$tmp/new.ipk"
+mkdir -m 700 "$slot"
+cp "$work/plan" "$work/plan.sig" "$work/old.ipk" "$slot/"
+work=$slot
+validate_plan
+validate_opkg
+admit
+if [[ $active == 1 ]]; then
+    AX6_PLUGIN_TX=$tx AX6_JOB_STOP_EXPECTED=${expected/:/ } "$init" stop 4>&- &
+    child=$!
+    wait "$child" || die 'stop failed'
+    expected=$(token)
+    [[ ${expected#*:} == "$child" ]] || die 'stop ownership'
+fi
+stopped
+publish stopped
+private_config
+snapshot
+check_capacity
+user_files check
+verify_tree old "$before" || die 'identity changed before commit'
+[[ ! -e $root/cancel && $(token) == "$expected" ]] || die 'cancelled'
+validate_opkg
+/usr/sbin/ax6-guard-event openclash || die 'guard unavailable'
+publish installing
+armed=1
+# Recheck immediately before writing. Packages outside our registry may
+# have been interrupted since the initial preflight.
+validate_opkg
+[[ /proc/self/fd/4 -ef $root/lock ]] || die 'transaction lock changed'
+op install "$tmp/new.ipk"
+user_files restore
+verify_tree new "$after" || die 'new payload verification'
+resume committed

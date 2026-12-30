@@ -35,12 +35,29 @@ contract() {
 	[ -x "$INIT" ] && [ -x "$SCOPE" ] && [ -r "$CHECK" ] || return 1
 	sh -n "$INIT" || return 1
 	# These are safety prerequisites, not a checksum pin on the plugin version.
-	for marker in 'AX6 proxy ingress scope v1 begin' 'ax6_proxy_apply_firewall()' \
-		'AX6 DNS ingress scope v1 begin' 'AX6 R-11 v2' \
-		'ax6-openclash-zerotier-bypass' 'avoid copying the immutable ROM core' \
-		'ax6_reload_reassert_tun_policy'; do
-		grep -Fq "$marker" "$INIT" || return 1
+	ax6_native=0
+	if grep -Fxq '# AX6 Guard V2 native ingress' "$INIT"; then
+		ax6_native=1
+		grep -Fq '/usr/sbin/ax6-guard-v2 register-proxy || return 1' "$INIT" &&
+			grep -Fq '1:firewall|1:manual) /usr/sbin/ax6-guard-v2 proxy-check ;;' "$INIT" &&
+			! grep -Eq 'set_firewall|revert_firewall|nft (add|insert|delete|flush)' "$INIT" || return 1
+	else
+		for marker in 'AX6 proxy ingress scope v1 begin' 'ax6_proxy_apply_firewall()' \
+			'AX6 DNS ingress scope v1 begin' 'AX6 R-11 v2' \
+			'ax6-openclash-zerotier-bypass' \
+			'ax6_reload_reassert_tun_policy'; do
+			grep -Fq "$marker" "$INIT" || return 1
+		done
+	fi
+	# Only accept the actual non-root service definition, not text elsewhere.
+	local definition
+	definition=$(sed -n '/^ax6_define_core()$/,/^}$/p' "$INIT") || return 1
+	for marker in 'command /usr/libexec/ax6-guard-exec proxy /etc/openclash/core/clash_meta -d /tmp/ax6-openclash/runtime -f /tmp/ax6-openclash/config.yaml' \
+		'user ax6proxy' 'group ax6proxy' 'no_new_privs 1'; do
+		[ "$(printf '%s\n' "$definition" | grep -Fxc "   procd_set_param $marker || return 1")" = 1 ] || return 1
 	done
+	[ "$(printf '%s\n' "$definition" | grep -Ec 'procd_(set|append)_param[[:space:]]+(command|user|group|no_new_privs)[[:space:]]')" = 4 ] || return 1
+	[ "$ax6_native" != 1 ] || return 0
 	grep -Fq '"${AX6_FW_HEALTH_BIN:-/usr/sbin/ax6-openclash-fw-health}" --probe' "$INIT" || return 1
 	[ "$(grep -c '^      ax6_proxy_apply_firewall || return \$?$' "$INIT")" = 4 ]
 }
@@ -62,6 +79,7 @@ fingerprint() {
 	printf '%s\n%s\n%s\n' "$configuration" "$state_hash" "$yaml_hash" | sha256sum | cut -d ' ' -f 1
 }
 
+request=
 probe() {
 	DIAGNOSTIC='configuration/command validation failed'
 	if "$UCI" -q get 'openclash.@overwrite[0]' >/dev/null 2>&1; then
@@ -74,6 +92,14 @@ probe() {
 	command -v "$PIDOF" >/dev/null || return 2
 	"$PIDOF" clash >/dev/null 2>&1 || return 3
 	contract || { unavailable 'init contract absent/changed (possible plugin replacement)'; return 2; }
+	# Guard V2 has a single ingress owner. Never rebuild broad fw4 rules.
+	case "$(get ax6_guard_mode)" in
+		proxy|redirect)
+			/usr/sbin/ax6-guard-v2 proxy-check && return 0
+			unavailable 'guarded proxy service or policy unconfirmed'
+			return 2 ;;
+		*) if [ "$ax6_native" = 1 ]; then unavailable 'unknown Guard mode'; return 2; fi ;;
+	esac
 	before=$(fingerprint) || return 2
 	init_before=$(sha256sum "$INIT" | cut -d ' ' -f 1) || return 2
 	# PERF-U1: Read effective state first (B78+ init); only fall back to 10+ UCI/YAML
@@ -83,7 +109,7 @@ probe() {
 		st_en_mode= st_ipv6_enable= st_ipv6_mode= st_udp= st_v6udp=
 		st_fakeip_range= st_fakeip_range6= st_fake6_enable=
 		st_router_self_proxy= st_redirect=
-		st_generation= st_applied= st_published_at=
+		st_generation= st_applied= st_published_at= st_request= st_owner=
 		while IFS='=' read -r st_key st_value; do
 			case "$st_key" in
 				en_mode) st_en_mode=$st_value ;;
@@ -99,6 +125,8 @@ probe() {
 				generation) st_generation=$st_value ;;
 				applied) st_applied=$st_value ;;
 				published_at) st_published_at=$st_value ;;
+				request_id) st_request=$st_value ;;
+				owner) st_owner=$st_value ;;
 			esac
 		done < "$EFFECTIVE_STATE"
 		if [ -n "$st_en_mode" ] && [ -n "$st_ipv6_enable" ] && [ -n "$st_ipv6_mode" ] && \
@@ -116,18 +144,25 @@ probe() {
 			enable_redirect_dns=$st_redirect
 			[ "$st_fake6_enable" = "1" ] || fakeip_range6=0
 			used_effective_state=1
-			if [ -n "$st_generation" ] && [ "$st_applied" != "$st_generation" ]; then
-				now_up=$(cut -d. -f1 "$UPTIME" 2>/dev/null || true)
-				case "$now_up" in ''|*[!0-9]*) now_up=0 ;; esac
-				pub=${st_published_at:-0}
-				case "$pub" in ''|*[!0-9]*) pub=0 ;; esac
-				if [ "$pub" -gt 0 ] && [ "$now_up" -ge "$pub" ] && [ $((now_up - pub)) -lt 120 ]; then
+			# Only the same synchronous request can inspect its own pending
+			# rules. Ordinary watchdog and cron calls retain their grace period.
+			if [ -n "$request" ]; then
+				[ "$st_owner" = reload ] && [ "$st_request" = "$request" ] &&
+					[ -n "$st_generation" ] || return 2
+			elif [ -n "$st_generation" ] && [ "$st_applied" != "$st_generation" ]; then
+				IFS=. read -r now_up rest < "$UPTIME" || return 2
+				pub=$st_published_at
+				for stamp in "$pub" "$now_up"; do
+					case "$stamp" in ''|*[!0-9]*|0?*|??????????*) return 2 ;; esac
+				done
+				if [ "$now_up" -lt "$pub" ] || [ $((now_up - pub)) -lt 120 ]; then
 					unavailable 'effective state generation pending (applied mismatch); defer repair'
 					return 2
 				fi
 			fi
 		fi
 	fi
+	if [ -n "$request" ] && [ "$used_effective_state" -eq 0 ]; then return 2; fi
 	if [ "$used_effective_state" -eq 0 ]; then
 		mode=$(get en_mode) || return 2
 		v6=$(get ipv6_enable) || return 2
@@ -164,6 +199,9 @@ probe() {
 	}
 	links_after=$("$IP" -j link show) || { unavailable 'interface resnapshot unavailable'; return 2; }
 	after_scope=$("$SCOPE") || return 2
+	if [ -n "$request" ]; then
+		[ "$(sed -n 's/^request_id=//p' "$EFFECTIVE_STATE" 2>/dev/null)" = "$request" ] || return 2
+	fi
 	after=$(fingerprint) || return 2
 	[ "$scope" = "$after_scope" ] && [ "$before" = "$after" ] && \
 		[ "$init_before" = "$(sha256sum "$INIT" | cut -d ' ' -f 1)" ] || {
@@ -194,7 +232,7 @@ clear_repair_state() {
 }
 
 case "${1:-}" in
-	--probe) [ "$#" = 1 ] || exit 64; probe; exit $? ;;
+	--probe) [ "$#" = 1 ] || exit 64; request=${AX6_FW_PROBE_REQUEST:-}; probe; exit $? ;;
 	'') [ "$#" = 0 ] || exit 64 ;;
 	*) printf 'usage: %s [--probe]\n' "$0" >&2; exit 64 ;;
 esac
@@ -253,6 +291,7 @@ attempts=$((attempts + 1))
 printf '%s\n' "$attempts" > "$STATE/repair-attempts" || exit 2
 printf '%s\n' "$OBSERVED" > "$STATE/repair-fingerprint" || exit 2
 log 'owned ingress/policy routes still inconsistent; one manual reload'
+/usr/sbin/ax6-guard-event fw4 || exit 2
 "$INIT" reload manual >/dev/null 2>&1 || { log 'manual reload failed'; exit 1; }
 probe
 status=$?

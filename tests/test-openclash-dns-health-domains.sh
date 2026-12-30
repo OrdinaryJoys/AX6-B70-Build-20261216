@@ -17,6 +17,9 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 mkdir -p "$TMP/bin"
+# Simulate an available WAN explicitly. A fully isolated guest has no route.
+printf 'Iface\tDestination\tGateway\tFlags\nwan\t00000000\t0100A8C0\t0003\n' > "$TMP/wan"
+export PROC_ROUTE_FILE="$TMP/wan"
 
 cat > "$TMP/bin/uci" <<'MOCK'
 #!/bin/sh
@@ -44,6 +47,7 @@ MOCK
 cat > "$TMP/probe" <<'MOCK'
 #!/bin/sh
 printf '%s|%s\n' "$1" "$2" >> "$PROBE_LOG"
+if [ "${RECOVER_ON_RESTART:-0}" = 1 ] && [ -s "$RESTART_LOG" ]; then exit 0; fi
 case "$2" in
 	"${PROBE_NAME:-openwrt.org}") [ "${PRIMARY_OK:-1}" = 1 ] ;;
 	"${POLICY_PROBE_NAME:-services.googleapis.cn}") [ "${POLICY_OK:-1}" = 1 ] ;;
@@ -89,7 +93,8 @@ restart_count() { equal "$(wc -l < "$RESTART_LOG" | tr -d ' ')" "$1" 'restart co
 reset_case() {
 	export OC_ENABLED=1 REDIRECT_MODE=1 OC_PORT=7874 DNSMASQ_SERVER=127.0.0.1#7874
 	export CORE_PID=1234 CORE_MISSING=0 TEST_UPTIME=1000 STARTUP_GRACE=0
-	export FAILURE_THRESHOLD=3 RESTART_COOLDOWN=300 RESTART_OK=1
+	export FAILURE_THRESHOLD=3 RESTART_COOLDOWN=300 RESTART_OK=1 EVENT_OK=1 RECOVER_ON_RESTART=0
+	[ -z "${EVENT_LOG:-}" ] || : > "$EVENT_LOG"
 	export PRIMARY_OK=1 POLICY_OK=1 PRIMARY_QUERY_SLEEP=0 POLICY_QUERY_SLEEP=0 QUERY_TIMEOUT=1
 	export PROBE_NAME=openwrt.org POLICY_PROBE_NAME=services.googleapis.cn PROBE_BIN="$TMP/probe"
 	rm -f "$STATE_FILE"
@@ -99,7 +104,7 @@ reset_case() {
 run_expect() {
 	expected_status="$1"; mode_arg="$2"
 	: > "$PROBE_LOG"; : > "$QUERY_LOG"
-	if PATH="$TMP/bin:$PATH" sh "$TARGET" "$mode_arg" > "$TMP/output" 2>&1; then
+	if PATH="$TMP/bin:$PATH" sh "${RUN_TARGET:-$TARGET}" "$mode_arg" > "$TMP/output" 2>&1; then
 		actual_status=0
 	else
 		actual_status=$?
@@ -146,6 +151,7 @@ check_rom_policy() {
 	[ -f "$TMP/rootfs/usr/sbin/ax6-openclash-dns-health" ] || fail 'ROM fixture source missing'
 	cmp -s "$TARGET" "$TMP/rootfs/usr/sbin/ax6-openclash-dns-health" || fail 'staged script changed'
 }
+unset RUN_TARGET EVENT_LOG
 if [ "${1:-}" = --policy-regression ]; then
 	policy_discriminator
 	echo 'V29 policy-only discriminator: PASS'
@@ -156,6 +162,31 @@ if [ "${1:-}" = --rom-policy-only ]; then
 	echo 'V29 ROM-code policy discriminator: PASS'
 	exit 0
 fi
+
+# Project only the event executable into this test's private directory.
+[ "$(grep -Fc '/usr/sbin/ax6-guard-event dns ||' "$TARGET")" = 1 ] || exit 1
+sed 's@/usr/sbin/ax6-guard-event dns@"$MOCK_EVENT" dns@' "$TARGET" > "$TMP/health"
+! grep -Fq /usr/sbin/ax6-guard-event "$TMP/health" || exit 1
+export MOCK_EVENT="$TMP/bin/guard-event" EVENT_LOG="$TMP/events"
+cat > "$MOCK_EVENT" <<'EVENT'
+#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = dns ] || exit 2
+printf '%s\n' "$1" >> "$EVENT_LOG"
+[ "${EVENT_OK:-1}" = 1 ]
+EVENT
+chmod 755 "$MOCK_EVENT" "$TMP/health"
+RUN_TARGET="$TMP/health"
+reset_case
+export POLICY_OK=0 EVENT_OK=0 FAILURE_THRESHOLD=1
+run_expect 1 --once; logged 'DNS isolation unconfirmed'; no_restart
+equal "$(cat "$EVENT_LOG")" dns 'failed quarantine request'
+reset_case
+export POLICY_OK=0 FAILURE_THRESHOLD=1 RECOVER_ON_RESTART=1
+run_expect 0 --once; restart_count 1
+probe_is "$(printf '%s\n%s' "$EXPECTED_TWO" "$EXPECTED_TWO")"
+logged 'DNS probes recovered; Guard still requires fresh approval'
+equal "$(cat "$EVENT_LOG")" dns 'recovery must not grant access'
+echo 'Guard V2 isolation failure and reprobe after restart: PASS'
 
 reset_case
 run_expect 0 --probe
@@ -180,7 +211,10 @@ run_expect 1 --once
 state_is '1234 1000 1 0'; logged 'failed services.googleapis.cn probe 1/3'; no_restart
 run_expect 1 --once
 state_is '1234 1000 2 0'; no_restart
-run_expect 0 --once
+run_expect 1 --once
+logged 'DNS recovery pending'
+probe_is "$(printf '%s\n%s' "$EXPECTED_TWO" "$EXPECTED_TWO")"
+equal "$(wc -l < "$EVENT_LOG" | tr -d ' ')" 3 'first failure through threshold'
 state_is '0 1000 0 1000'; restart_count 1
 equal "$(cat "$RESTART_LOG")" restart 'restart argv'
 logged '3 consecutive DNS probe failures (services.googleapis.cn)'
@@ -192,7 +226,7 @@ run_expect 1 --probe; probe_is '7874|openwrt.org'; no_restart
 run_expect 1 --once; state_is '1234 1000 1 0'; probe_is '7874|openwrt.org'
 logged 'failed openwrt.org probe 1/3'
 run_expect 1 --once; state_is '1234 1000 2 0'; no_restart
-run_expect 0 --once; state_is '0 1000 0 1000'; restart_count 1
+run_expect 1 --once; state_is '0 1000 0 1000'; restart_count 1
 echo 'V29-03 primary failure short-circuits, one failure per health cycle: PASS'
 
 reset_case
@@ -203,7 +237,7 @@ run_expect 0 --once; state_is '1234 1000 0 0'; no_restart
 export POLICY_OK=0
 run_expect 1 --once; state_is '1234 1000 1 0'; no_restart
 run_expect 1 --once; no_restart
-run_expect 0 --once; restart_count 1
+run_expect 1 --once; restart_count 1
 echo 'V29-04 transient recovery resets consecutive failure threshold: PASS'
 
 reset_case
@@ -216,7 +250,7 @@ run_expect 1 --once; state_is '1234 1000 1 0'; probe_is "$EXPECTED_TWO"
 export TEST_UPTIME=1061
 run_expect 1 --once
 export TEST_UPTIME=1062
-run_expect 0 --once; state_is '0 1062 0 1062'; restart_count 1
+run_expect 1 --once; state_is '0 1062 0 1062'; restart_count 1
 export CORE_PID=4321 TEST_UPTIME=1070
 run_expect 0 --once; state_is '4321 1070 0 1062'; probe_is ''
 export TEST_UPTIME=1130
@@ -229,7 +263,7 @@ logged 'services.googleapis.cn remains unavailable; restart cooldown is active'
 export TEST_UPTIME=1361
 run_expect 1 --once; restart_count 1
 export TEST_UPTIME=1362
-run_expect 0 --once; state_is '0 1362 0 1362'; restart_count 2
+run_expect 1 --once; state_is '0 1362 0 1362'; restart_count 2
 reset_case
 export FAILURE_THRESHOLD=1 POLICY_OK=0 RESTART_OK=0
 run_expect 1 --once; state_is '0 1000 0 1000'; restart_count 1
@@ -281,6 +315,7 @@ export POLICY_OK=0 FAILURE_THRESHOLD=1
 run_expect 1 --dry-run
 [ ! -e "$STATE_FILE" ] || fail 'dry-run created previously absent state'
 logged '(services.googleapis.cn)'; no_restart
+[ ! -s "$EVENT_LOG" ] || fail "probe or dry-run changed Guard"
 for owner_case in disabled redirect external_dns invalid_port missing_core; do
 	reset_case
 	printf '1234 100 2 0\n' > "$STATE_FILE"

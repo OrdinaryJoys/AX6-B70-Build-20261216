@@ -2,7 +2,7 @@
 # AX6 B76 startup/reload guards injector test.
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
 HELPER="$ROOT/.github/scripts/inject-openclash-startup-reload-guards.py"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/openclash-startup-guards.XXXXXX")
 cleanup_test() {
@@ -37,6 +37,10 @@ get_config()
 reload_service()
 {
    get_config
+   if [ "${1:-}" = firewall ]; then
+      ax6_apply_lock_acquire || return $?
+      record_apply
+   fi
    if pidof clash >/dev/null && [ "$enable" == "1" ] && [ "$1" == "manual" ]; then
       ax6_proxy_apply_firewall || return $?
    fi
@@ -68,6 +72,90 @@ grep -Fq 'if [ "$ipv6_enable" = "1" ] && { [ "$ipv6_mode" -eq 2 ] || [ "$ipv6_mo
 grep -Fq 'exec 9>>/tmp/ax6-openclash-reload.lock' "$TMP/target"
 grep -Fq 'while ! flock -n 9; do' "$TMP/target"
 grep -Fq 'AX6 reload lock timeout after ~120s' "$TMP/target"
+
+# Execute the injected reload and apply lock helpers against a synthetic clock.
+# Only redirect the uptime and fd9 paths; fd8 uses the existing override.
+python3 -IB - "$ROOT/.github/scripts/inject-openclash-apply-serialization.py" "$TMP" <<'PY'
+from pathlib import Path
+import runpy, sys
+td = Path(sys.argv[2])
+text = runpy.run_path(sys.argv[1])['HELPER'] + (td/'target').read_text()
+for old, new in [('/proc/uptime', '"$CLOCK"'), ('/tmp/ax6-openclash-reload.lock', '"$RELOAD_LOCK"')]:
+    if text.count(old) != 1:
+        raise ValueError(f'fixture path drifted: {old}')
+    text = text.replace(old, new)
+(td/'budget-fixture').write_text(text)
+PY
+mkdir "$TMP/empty-path"
+cat > "$TMP/run-budget" <<'SH'
+. "$1/budget-fixture"
+CLOCK=$1/clock
+RELOAD_LOCK=$1/reload.lock
+AX6_APPLY_LOCK_FILE=$1/apply.lock
+AX6_APPLY_LOCK_TRIES=45
+mode=$2
+now=100
+if [ "$3" = unset ]; then unset AX6_FW4_STARTED; else AX6_FW4_STARTED=$3; fi
+tick() { now=$1; printf '%s.00 100.00\n' "$now" > "$CLOCK"; }
+tick "$now"
+LOG_WARN() { :; }
+LOG_OUT() { :; }
+pidof() { return 1; }
+get_config() {
+   printf 'config '
+   case "$mode" in
+      prepare-timeout) tick 150 ;;
+      backward) tick 99 ;;
+   esac
+}
+record_apply() { printf 'apply '; }
+sleep() { tick $((now + 1)); }
+if [ "$mode" = no-flock ]; then
+   PATH="$1/empty-path"
+else
+   flock() {
+      case "$mode:$2" in
+         fd9:9) return 1 ;;
+         fd8:8) return 1 ;;
+         both*:9) [ "$now" -ge 135 ] || return 1 ;;
+         both49:8) [ "$now" -ge 149 ] || return 1 ;;
+         both50:8) [ "$now" -ge 150 ] || return 1 ;;
+         cross-boundary:8) tick 150 ;;
+      esac
+      return 0
+   }
+fi
+case "$mode" in
+   no-argument) reload_service ;;
+   unknown) reload_service recover ;;
+   extra) reload_service firewall extra ;;
+   *) reload_service firewall ;;
+esac
+printf 'rc=%s now=%s held=%s\n' "$?" "$now" "$ax6_apply_lock_held"
+SH
+check_reload() {
+	actual=$(sh "$TMP/run-budget" "$TMP" "$1" "$2")
+	if [ "$actual" != "$3" ]; then
+		echo "reload fixture $1/$2: got '$actual', expected '$3'" >&2
+		exit 1
+	fi
+}
+for bad in '' 00 01 -1 15x 101 1000000000 50 49; do
+	check_reload free "$bad" 'rc=1 now=100 held=0'
+done
+check_reload free 51 'config apply rc=0 now=100 held=1'
+check_reload no-argument unset 'rc=64 now=100 held=0'
+check_reload unknown unset 'rc=64 now=100 held=0'
+check_reload extra unset 'rc=64 now=100 held=0'
+check_reload no-flock unset 'rc=1 now=100 held=0'
+check_reload fd9 unset 'rc=1 now=150 held=0'
+check_reload fd8 unset 'config rc=1 now=144 held=0'
+check_reload both49 unset 'config apply rc=0 now=149 held=1'
+check_reload both50 unset 'config rc=1 now=150 held=0'
+check_reload both49 99 'config rc=1 now=149 held=0'
+check_reload prepare-timeout unset 'config rc=1 now=150 held=0'
+check_reload cross-boundary unset 'config rc=1 now=150 held=0'
+check_reload backward unset 'config rc=1 now=99 held=0'
 
 # Idempotent.
 before=$(sha256sum "$TMP/target" | cut -d' ' -f1)

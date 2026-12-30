@@ -1,0 +1,13 @@
+#!/bin/sh /etc/rc.common
+# Reconcile an interrupted package write before the normal service start.
+# With a different boot ID the coordinator never starts the service itself.
+START=11
+
+boot() {
+    local dir=/etc/ax6-openclash-transaction
+    [ -e "$dir/state" ] || [ -L "$dir/state" ] || [ -d "$dir/bundle" ] || return 0
+    /usr/libexec/ax6-openclash-transaction recover || {
+        logger -t ax6-openclash "Plugin update requires review of journal and result"
+        return 1
+    }
+}

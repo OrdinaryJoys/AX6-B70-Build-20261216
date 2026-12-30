@@ -1,0 +1,70 @@
+--- a/feeds/packages/lang/ruby/Makefile
++++ b/feeds/packages/lang/ruby/Makefile
+@@ -296,18 +296,13 @@
+ endef
+ 
+ define Package/ruby-bigdecimal/files
+-/usr/lib/ruby/$(PKG_ABI_VERSION)/*/bigdecimal.so
+-/usr/lib/ruby/$(PKG_ABI_VERSION)/bigdecimal/
+-/usr/lib/ruby/$(PKG_ABI_VERSION)/bigdecimal.rb
+-/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/bigdecimal-*/
+-/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/specifications/default/bigdecimal-*.gemspec
+-/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/specifications/bigdecimal-*.gemspec
+-/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/extensions/*/$(PKG_ABI_VERSION)/bigdecimal-*/
++/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/bigdecimal-4.0.1/
++/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/specifications/bigdecimal-4.0.1.gemspec
++/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/extensions/*/$(PKG_ABI_VERSION)/bigdecimal-4.0.1/
+ endef
+ define Package/ruby-bigdecimal/files-excluded
+-/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/bigdecimal-*/sample/*
+-/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/bigdecimal-*/Rakefile
+-/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/bigdecimal-*/exts.mk
++/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/bigdecimal-4.0.1/sample/*
++/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/bigdecimal-4.0.1/exts.mk
+ endef
+ 
+ define Package/ruby-bundler/files
+@@ -804,14 +799,12 @@
+ endef
+ 
+ define Package/ruby-pstore/files
+-/usr/lib/ruby/$(PKG_ABI_VERSION)/pstore.rb
+-/usr/lib/ruby/$(PKG_ABI_VERSION)/pstore/
+-/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/pstore-*/
+-/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/specifications/pstore-*.gemspec
++/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/pstore-0.2.1/
++/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/specifications/pstore-0.2.1.gemspec
+ endef
+ define Package/ruby-pstore/files-excluded
+-/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/pstore-*/README.md
+-/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/pstore-*/Rakefile
++/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/pstore-0.2.1/README.md
++/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/pstore-0.2.1/Rakefile
+ endef
+ 
+ define Package/ruby-psych/files
+@@ -1171,7 +1164,24 @@
+ 
+ # 1: short name
+ # 2: install dir
++# AX6 stock 4.0.2 ships these two libraries as bundled gems. Reject
++# missing runtime files synchronously. Keep unrelated split packages intact.
+ define RubyBuildPackage/install
++$(if $(filter bigdecimal pstore,$(1)),$(call RubyBuildPackage/gem-install,$(1),$(2)),$(call RubyBuildPackage/upstream-install,$(1),$(2)))
++endef
++
++define RubyBuildPackage/gem-install
++	( set -o pipefail && \
++	  ( cd $(PKG_INSTALL_DIR) && \
++	    test -s usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/$(if $(filter bigdecimal,$(1)),bigdecimal-4.0.1,pstore-0.2.1)/lib/$(1).rb && \
++	    $(if $(filter bigdecimal,$(1)),test -s usr/lib/ruby/gems/$(PKG_ABI_VERSION)/extensions/*/$(PKG_ABI_VERSION)/bigdecimal-4.0.1/bigdecimal.so &&) \
++	    $(TAR) -cf - $(foreach x,$(patsubst /%,%,$(RUBY_FILES_EXCLUDED)),--exclude='$(x)') \
++	      -- $(patsubst /%,%,$(RUBY_FILES)) \
++	  ) | ( [ -n "$(2)" ] && cd $(2) && $(TAR) -xf - ) \
++	)
++endef
++
++define RubyBuildPackage/upstream-install
+ 	( \
+ 	  cd $(PKG_INSTALL_DIR) && \
+ 	  $(TAR) -cf - \

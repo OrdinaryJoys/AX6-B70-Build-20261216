@@ -1,0 +1,182 @@
+#!/bin/bash -p
+# select is a read-only helper under the caller's lock. accept requires a
+# separately signed, owner-staged policy. Neither path executes policy text.
+exec 2>/dev/null
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    exec -c /bin/bash -p -c 'source /usr/libexec/ax6-guard-trust "$@"' ax6-trust "$@"
+fi
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C HOME=/
+unset CDPATH GLOBIGNORE
+shopt -s nullglob dotglob
+[[ $EUID == 0 && $UID == 0 && $# == 1 ]] || exit 64
+case $1 in select|accept) ;; *) exit 64;; esac
+root=/etc/ax6-openclash-transaction
+trust=$root/trust
+head=$root/trust.head
+proposal=$root/proposal
+anchor=/rom/etc/ax6-guard-authority.pub
+witness_file=/rom/etc/ax6-guard-witness.pub
+legacy=/rom/etc/ax6-openclash-update.pub
+refuse() { exit 77; }
+absent() { [[ ! -L $1 && ! -e $1 ]]; }
+directory() {
+    local row mode n uid gid
+    [[ -d $1 && ! -L $1 ]] || refuse
+    row=$(ls -ldn "$1")
+    read -r mode n uid gid _ <<< "$row"
+    [[ $uid:$gid == 0:0 && ( $mode == drwx------ || ( $2 == public && $mode == drwxr-xr-x ) ) ]] || refuse
+}
+file() {
+    local row mode links uid gid size
+    [[ -f $1 && ! -L $1 ]] || refuse
+    row=$(ls -ldn "$1")
+    read -r mode links uid gid size _ <<< "$row"
+    [[ $links:$uid:$gid == 1:0:0 && ( $mode == -rw------- || $mode == -rw-r--r-- || $mode == -r-------- ) &&
+        $size =~ ^[1-9][0-9]{0,4}$ && $size -le $2 ]] || refuse
+}
+key_body() {
+    local comment body
+    file "$1" 512
+    { IFS= read -r comment; IFS= read -r body; } < "$1"
+    [[ $comment == "untrusted comment: "* && $body =~ ^RW[QRST][A-Za-z0-9+/]{53}$ ]] || refuse
+    printf '%s\n%s\n' "$comment" "$body" | cmp -s - "$1" || refuse
+    printf '%s' "$body"
+}
+key_text() { printf 'untrusted comment: AX6 managed publisher\n%s\n' "$publisher"; }
+sum() { local line; line=$(sha256sum "$1"); printf '%s' "${line%% *}"; }
+verify() {
+    local dir=$1 line verb purpose pub proof i=0 family=none prior=none id
+    local -a seen=("${rom:14}" "${authority:14}")
+    local -a lines
+    local prev source
+    if [[ -n $witness ]]; then seen+=("${witness:14}"); fi
+    need_receipt=0
+    file "$dir/policy" 8192
+    file "$dir/policy.sig" 512
+    /usr/bin/usign -V -p "$anchor" -m "$dir/policy" -x "$dir/policy.sig" >/dev/null || refuse
+    mapfile -t lines < "$dir/policy"
+    [[ ${#lines[@]} -ge 2 && ${#lines[@]} -le 33 && ${lines[0]} == "AX6-TRUST-1 $rom" ]] || refuse
+    printf '%s\n' "${lines[@]}" | cmp -s - "$dir/policy" || refuse
+    for line in "${lines[@]:1}"; do
+        i=$((i+1))
+        read -r _ verb purpose pub proof <<< "$line"
+        [[ $line == "$i $verb $purpose $pub $proof" && $purpose =~ ^(publisher|admin|ssh|wifi|zerotier|https|api)$ ]] || refuse
+        case $verb in
+            ENROLL) [[ $i == 1 && $purpose == publisher && $proof == - ]] || refuse ;;
+            ROTATE) [[ $prior == active && $purpose == publisher && $proof == - ]] || refuse ;;
+            REVOKE)
+                [[ $prior == active && $pub == - && $proof == - ]] || refuse
+                prior=held; family=$purpose; publisher=-
+                continue ;;
+            RECOVER)
+                [[ $prior == held && $family == "$purpose" && $proof =~ ^[a-f0-9]{64}$ && $proof != 0000000000000000000000000000000000000000000000000000000000000000 && -n $witness ]] || refuse
+                if (( i == $2 )); then source=$dir; need_receipt=1
+                else source=$trust/$i; directory "$source" private; fi
+                file "$source/closure" 512
+                file "$source/closure.sig" 512
+                prev=$(printf '%s\n' "${lines[@]:0:i}" | sha256sum)
+                printf 'AX6-CLOSURE-1 %s %s %s OLD-DENIED SESSIONS-REVOKED REPLACEMENT-VERIFIED RECOVERY-TESTED\n' \
+                    "$purpose" "${prev%% *}" "$pub" | cmp -s - "$source/closure" || refuse
+                [[ $(sum "$source/closure") == "$proof" ]] || refuse
+                /usr/bin/usign -V -p "$witness_file" -m "$source/closure" -x "$source/closure.sig" >/dev/null || refuse ;;
+            *) refuse ;;
+        esac
+        [[ $pub =~ ^RW[QRST][A-Za-z0-9+/]{53}$ ]] || refuse
+        # Compare a conservative suffix wholly within the public key. Changing
+        # the comment or eight-byte key ID cannot make an old key new.
+        for id in "${seen[@]}"; do [[ $id != "${pub:14}" ]] || refuse; done
+        seen+=("${pub:14}")
+        publisher=$pub
+        prior=active
+    done
+    # Keep the final slot available for emergency revocation.
+    [[ $i == "$2" && ( $i -lt 32 || $publisher == - ) ]] || refuse
+}
+slot() {
+    local location=$trust/$1
+    directory "$location" private
+    verify "$location" "$1"
+    if [[ $publisher == - ]]; then absent "$location/publisher.pub" || refuse
+    else
+        file "$location/publisher.pub" 512
+        key_text | cmp -s - "$location/publisher.pub" || refuse
+    fi
+}
+# Batch the four trusted ancestors without following a final symlink.
+ls -ldn / /etc /rom /rom/etc | awk '
+    $3!=0 || $4!=0 || ($1!="drwx------" && $1!="drwxr-xr-x") {bad=1}
+    END {exit (bad || NR!=4)}' || refuse
+directory "$root" private
+authority=$(key_body "$anchor")
+rom=$(key_body "$legacy")
+witness=
+if ! absent "$witness_file"; then
+    witness=$(key_body "$witness_file")
+    [[ ${witness:14} != "${rom:14}" && ${witness:14} != "${authority:14}" ]] || refuse
+fi
+[[ ${authority:14} != "${rom:14}" ]] || refuse
+if [[ $1 == accept ]]; then
+    if ! absent "$root/lock"; then [[ -f $root/lock && ! -L $root/lock ]] || refuse; fi
+    exec 4>>"$root/lock"
+    flock -n 4 || exit 75
+    [[ /proc/self/fd/4 -ef $root/lock ]] || refuse
+    if absent "$trust"; then mkdir -m 700 "$trust"; fi
+fi
+directory "$trust" private
+n=0
+if ! absent "$head"; then
+    file "$head" 128
+    read -r version n hash < "$head"
+    [[ $version == AX6-HEAD-1 && $n =~ ^([1-9]|[12][0-9]|3[0-2])$ && $hash =~ ^[a-f0-9]{64}$ ]] || refuse
+    printf 'AX6-HEAD-1 %s %s\n' "$n" "$hash" | cmp -s - "$head" || refuse
+    slot "$n"
+    [[ $(sum "$trust/$n/policy") == "$hash" ]] || refuse
+fi
+dirs=("$trust"/*)
+for ((i=1; i<=n; ++i)); do
+    [[ -d $trust/$i && ! -L $trust/$i ]] || refuse
+done
+next=$((n+1))
+if [[ $1 == select ]]; then
+    [[ $n -gt 0 && ${#dirs[@]} == "$n" && $publisher != - ]] || refuse
+    absent "$trust/$next" || refuse
+    printf '%s\n' "$trust/$n/publisher.pub"
+    exit 0
+fi
+[[ $next -le 32 && ( ${#dirs[@]} == "$n" || ${#dirs[@]} == "$next" ) ]] || refuse
+directory "$proposal" private
+verify "$proposal" "$next"
+approved=$(sum "$proposal/policy")
+if (( n )); then
+    head -n "$next" "$proposal/policy" | cmp -s - "$trust/$n/policy" || refuse
+fi
+if [[ $publisher != - ]]; then
+    absent "$root/state" && absent "$root/review" || refuse
+    /usr/sbin/ax6-guard secrets </dev/null >/dev/null || refuse
+fi
+# Commit only complete signed generations. If the pointer write was interrupted,
+# a retry must match the already published directory byte for byte.
+if absent "$trust/$next"; then
+    [[ ${#dirs[@]} == "$n" ]] || refuse
+    stage=$(mktemp -d "$root/.key.XXXXXX")
+    cp "$proposal/policy" "$proposal/policy.sig" "$stage/"
+    if (( need_receipt )); then cp "$proposal/closure" "$proposal/closure.sig" "$stage/"; fi
+    if [[ $publisher != - ]]; then key_text > "$stage/publisher.pub"; fi
+    [[ $(sum "$stage/policy") == "$approved" ]] || refuse
+    verify "$stage" "$next"
+    sync
+    mv "$stage" "$trust/$next"
+    sync
+fi
+slot "$next"
+cmp -s "$proposal/policy" "$trust/$next/policy" || refuse
+cmp -s "$proposal/policy.sig" "$trust/$next/policy.sig" || refuse
+[[ $(sum "$trust/$next/policy") == "$approved" && /proc/self/fd/4 -ef $root/lock ]] || refuse
+pointer=$(mktemp "$root/.head.XXXXXX")
+printf 'AX6-HEAD-1 %s %s\n' "$next" "$approved" > "$pointer"
+sync
+mv -f "$pointer" "$head"
+sync
+if [[ $publisher == - ]]; then printf 'REVOKED_HOLD\n'; else printf 'ACTIVE\n'; fi

@@ -1,0 +1,90 @@
+--- a/osdep/LinuxEthernetTap.hpp
++++ b/osdep/LinuxEthernetTap.hpp
+@@ -70,6 +70,8 @@
+ 	int _shutdownSignalPipe[2];
+ 	std::atomic_bool _enabled;
+ 	std::atomic_bool _run;
++	std::vector<InetAddress> _readIps(bool changing) const;
++	mutable std::mutex _addressCacheLock;
+ 	mutable std::vector<InetAddress> _ifaddrs;
+ 	mutable uint64_t _lastIfAddrsUpdate;
+ 	std::vector<std::thread> _rxThreads;
+--- a/osdep/LinuxEthernetTap.cpp
++++ b/osdep/LinuxEthernetTap.cpp
+@@ -214,6 +214,22 @@
+ 
+ 	::ioctl(_fd, TUNSETPERSIST, 0);	  // valgrind may generate a false alarm here
+ 	_dev = ifr.ifr_name;
++
++	// Linux would otherwise remove every secondary in the same prefix
++	// when the old primary is withdrawn. The API still lists those
++	// secondaries, so the managed-IP diff cannot repair the lost address.
++	// Touch only this newly acquired TAP. An unavailable sysctl leaves
++	// ordinary service usable but excludes the TAP from Guard clearance.
++	if (_dev.compare(0, 2, "zt") == 0 && _dev.find('/') == std::string::npos) {
++		OSUtils::ztsnprintf(procpath, sizeof(procpath), "/proc/sys/net/ipv4/conf/%s/promote_secondaries", ifr.ifr_name);
++		const int fd = ::open(procpath, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
++		const bool promoted = (fd >= 0 && ::write(fd, "1\n", 2) == 2);
++		if (fd >= 0)
++			::close(fd);
++		if (!promoted)
++			fprintf(stderr, "WARNING: TAP IPv4 alias promotion unavailable" ZT_EOL_S);
++	}
++
+ 	::fcntl(_fd, F_SETFD, fcntl(_fd, F_GETFD) | FD_CLOEXEC);
+ 
+ 	(void)::pipe(_shutdownSignalPipe);
+@@ -426,7 +442,7 @@
+ 	if (! ip)
+ 		return false;
+ 
+-	std::vector<InetAddress> allIps(ips());
++	std::vector<InetAddress> allIps(_readIps(true));
+ 	if (std::binary_search(allIps.begin(), allIps.end(), ip))
+ 		return true;
+ 
+@@ -445,7 +461,7 @@
+ {
+ 	if (! ip)
+ 		return true;
+-	std::vector<InetAddress> allIps(ips());
++	std::vector<InetAddress> allIps(_readIps(true));
+ 	if (std::find(allIps.begin(), allIps.end(), ip) != allIps.end()) {
+ 		if (___removeIp(_dev, ip))
+ 			return true;
+@@ -455,12 +471,18 @@
+ 
+ std::vector<InetAddress> LinuxEthernetTap::ips() const
+ {
+-	uint64_t now = OSUtils::now();
+-
+-	if ((now - _lastIfAddrsUpdate) <= GETIFADDRS_CACHE_TIME) {
++	return _readIps(false);
++}
++
++std::vector<InetAddress> LinuxEthernetTap::_readIps(bool changing) const
++{
++	// A remove following a recent add must query the kernel. A cached
++	// pre-change list is not evidence that an address is absent.
++	std::lock_guard<std::mutex> cacheLock(_addressCacheLock);
++	const uint64_t now = OSUtils::now();
++	if (!changing && _lastIfAddrsUpdate && (now - _lastIfAddrsUpdate) <= GETIFADDRS_CACHE_TIME)
+ 		return _ifaddrs;
+-	}
+-	_lastIfAddrsUpdate = now;
++	_lastIfAddrsUpdate = 0;
+ 
+ 	struct ifaddrs* ifa = (struct ifaddrs*)0;
+ 	if (getifaddrs(&ifa))
+@@ -495,7 +517,10 @@
+ 	std::sort(r.begin(), r.end());
+ 	r.erase(std::unique(r.begin(), r.end()), r.end());
+ 
+-	_ifaddrs = r;
++	if (!changing) {
++		_ifaddrs = r;
++		_lastIfAddrsUpdate = now;
++	}
+ 
+ 	return r;
+ }

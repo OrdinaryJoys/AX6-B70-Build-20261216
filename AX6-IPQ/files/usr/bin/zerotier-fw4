@@ -1,30 +1,25 @@
 #!/bin/sh
-
-RECONCILER="${RECONCILER:-/usr/sbin/ax6-zerotier-reconcile}"
-requested=0
-
-while getopts "i:s" arg; do
-	case "$arg" in
-		i)
-			[ -n "$OPTARG" ] || continue
-			requested=1
-			;;
-		s) requested=1 ;;
-		*)
-			echo "Usage: $0 -i <interface> | -s"
-			exit 1
-			;;
-	esac
+# Service start and hotplug must publish the same rules as later repairs.
+# The reconciler reads real interfaces and ports. No shell input is spliced
+# into a rule, no TCP controller port or disabled secondary port is added.
+case "$1" in
+	-s) [ "$#" -eq 1 ] || exit 64 ;;
+	-i) [ "$#" -eq 2 ] && [ "${#2}" -le 15 ] || exit 64
+		case "$2" in
+			*[!A-Za-z0-9_.:-]*) exit 64 ;;
+			zt?*) ;;
+			*) exit 64 ;;
+		esac ;;
+	*) exit 64 ;;
+esac
+RECONCILER=/usr/sbin/ax6-zerotier-reconcile
+[ -x "$RECONCILER" ] || exit 1
+enabled=$(uci -q get zerotier.global.enabled) || exit 1
+case "$enabled" in 1) ;; 0) exit 0 ;; *) exit 1 ;; esac
+tries=0
+until zerotier-cli -j info >/dev/null 2>&1; do
+	tries=$((tries+1))
+	[ "$tries" -lt 6 ] || exit 1
+	sleep 1
 done
-
-[ "$requested" -eq 1 ] || {
-	echo "Usage: $0 -i <interface> | -s"
-	exit 1
-}
-
-[ -x "$RECONCILER" ] || {
-	logger -t zerotier-fw4 "missing $RECONCILER" 2>/dev/null || true
-	exit 1
-}
-
 exec "$RECONCILER" --once

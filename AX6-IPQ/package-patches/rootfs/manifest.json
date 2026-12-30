@@ -1,0 +1,14 @@
+{
+  "arm64512": {
+    "include/image.mk": "54b4f5a960ce42285b71a7814c11f95012f07402134389a0eb9cb5e7e667e03a",
+    "target/linux/qualcommax/image/Makefile": "f083f5891166b8d1c2f5bd94d5ca724f660d2d7f7d0e53f559a0a559b33fcc83",
+    "target/linux/qualcommax/image/ax6-boot.sort": "10dfb6336924b465e6e6e68ca3c28ef666e92cd36aeab398fc24c2df70b9930a",
+    "target/linux/qualcommax/ipq807x/config-default": "c72c3eb9100f15af33aa5eb8d5393da16b59617ba6b69944ed6cf33f52838275"
+  },
+  "ordered256": {
+    "include/image.mk": "54b4f5a960ce42285b71a7814c11f95012f07402134389a0eb9cb5e7e667e03a",
+    "target/linux/qualcommax/image/Makefile": "bd9911b3d3d1e7b5c2393df6264dca7a3c2dc531df6e67e24cb6588d82ec1b4b",
+    "target/linux/qualcommax/image/ax6-boot.sort": "10dfb6336924b465e6e6e68ca3c28ef666e92cd36aeab398fc24c2df70b9930a",
+    "target/linux/qualcommax/ipq807x/config-default": "2552e487fc7a81968635652cf3015fa0cb427dbe2984d320d2fd84d99d5027b1"
+  }
+}

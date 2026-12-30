@@ -28,7 +28,10 @@ prepare_config() {
 
 run_case() (
     case_dir="$1"
+    # ash restores an outer redirection before the EXIT trap in this subshell.
+    exec > "$case_dir/output" 2>&1
     fail_firewall="$2"
+    export AX6_NET_APPLY_LOCK_FILE="$case_dir/net.lock"
     scenario="${3:-}"
     export VLAN_ADD_CONFIG_DIR="$case_dir/config"
     export MOCK_UCI_LOG="$case_dir/uci.log"
@@ -37,6 +40,13 @@ run_case() (
 
     uci() {
         [ "${1:-}" = "-q" ] && shift
+        draft=
+        if [ "${1:-}" = "-c" ]; then
+            draft="$2"
+            [ "$3" = -C ] && [ -d "$4" ] && [ "$5" = -t ] && [ -d "$6" ] || return 1
+            [ -d "$draft" ] && [ "$draft" != "$VLAN_ADD_CONFIG_DIR" ] || return 1
+            shift 6
+        fi
         command="${1:-}"
         shift || true
         case "$command" in
@@ -57,6 +67,20 @@ run_case() (
                 return 0
                 ;;
             get)
+                if [ -n "$draft" ]; then
+                    awk -v k="$1" '
+                        ($1=="set" || $1=="add_list") {
+                            sub(/^[^ ]+ /,"")
+                            if (index($0,k "=")==1) {
+                                v=substr($0,length(k)+2)
+                                gsub(/\047/,"",v)
+                                printf "%s%s", sep,v
+                                sep=" "
+                            }
+                        }
+                        END { if (!sep) exit 1; print "" }' "$MOCK_UCI_LOG"
+                    return $?
+                fi
                 case "${1:-}" in
                     network.lan.proto)
                         [ "$MOCK_SCENARIO" = "overlap" ] && {
@@ -80,6 +104,7 @@ run_case() (
                 return 1
                 ;;
             batch)
+                [ -n "$draft" ] || return 1
                 while IFS= read -r line; do
                     printf '%s\n' "$line" >> "$MOCK_UCI_LOG"
                 done
@@ -88,9 +113,10 @@ run_case() (
                 printf '%s %s\n' "$command" "$*" >> "$MOCK_UCI_LOG"
                 ;;
             commit)
+                [ -n "$draft" ] || return 1
                 printf 'commit %s\n' "$1" >> "$MOCK_UCI_LOG"
                 if [ "$1" = "network" ]; then
-                    printf 'committed-network\n' > "$VLAN_ADD_CONFIG_DIR/network"
+                    printf 'committed-network\n' > "$draft/network"
                 fi
                 if [ "$1" = "firewall" ] && [ "$MOCK_FAIL_FIREWALL" = "1" ]; then
                     return 1
@@ -118,7 +144,7 @@ run_case() (
 
 success_dir="$TMP/success"
 prepare_config "$success_dir"
-run_case "$success_dir" 0 > "$success_dir/output" 2>&1 ||
+run_case "$success_dir" 0 ||
     fail "successful transaction returned non-zero"
 grep -qx 'set firewall.iot.input=REJECT' "$success_dir/uci.log" ||
     fail "secure firewall input policy was not staged"
@@ -133,7 +159,7 @@ grep -qx 'set dhcp.iot.limit=150' "$success_dir/uci.log" ||
 
 rollback_dir="$TMP/rollback"
 prepare_config "$rollback_dir"
-if run_case "$rollback_dir" 1 > "$rollback_dir/output" 2>&1; then
+if run_case "$rollback_dir" 1; then
     fail "firewall commit failure unexpectedly succeeded"
 fi
 grep -qx 'original-network' "$rollback_dir/config/network" ||
@@ -142,12 +168,14 @@ grep -qx 'original-firewall' "$rollback_dir/config/firewall" ||
     fail "firewall config was not restored after commit failure"
 grep -qx 'original-dhcp' "$rollback_dir/config/dhcp" ||
     fail "DHCP config was not restored after commit failure"
-grep -q 'configuration failed; network, firewall and DHCP files were restored' "$rollback_dir/output" ||
-    fail "rollback was not reported"
+! grep -q 'files were restored' "$rollback_dir/output" || fail "false restoration claim"
+! grep -q '^revert ' "$rollback_dir/uci.log" || fail "global UCI journal was touched"
+[ ! -e "$rollback_dir/config/.ax6-vlan.pending" ] || fail "unexpected live transaction"
+grep -qx 'committed-network' "$success_dir/config/network" || fail "draft not published"
 
 overlap_dir="$TMP/overlap"
 prepare_config "$overlap_dir"
-if run_case "$overlap_dir" 0 overlap > "$overlap_dir/output" 2>&1; then
+if run_case "$overlap_dir" 0 overlap; then
     fail "overlapping subnet unexpectedly succeeded"
 fi
 grep -q 'overlaps existing network.lan' "$overlap_dir/output" ||
@@ -155,7 +183,7 @@ grep -q 'overlaps existing network.lan' "$overlap_dir/output" ||
 
 vlan_ref_dir="$TMP/vlan-ref"
 prepare_config "$vlan_ref_dir"
-if run_case "$vlan_ref_dir" 0 vlan_ref > "$vlan_ref_dir/output" 2>&1; then
+if run_case "$vlan_ref_dir" 0 vlan_ref; then
     fail "preconfigured VLAN port unexpectedly succeeded"
 fi
 grep -q "VLAN device 'lan1.40' is already referenced" "$vlan_ref_dir/output" ||

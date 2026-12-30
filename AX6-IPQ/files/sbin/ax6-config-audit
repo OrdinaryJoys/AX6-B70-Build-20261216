@@ -182,11 +182,19 @@ zerotier_input_rule_set_match() {
     _zt_owned="$(zerotier_owned_input_rules "$_zt_rules")"
     _zt_primary="$(zerotier_port primaryPort)"
     _zt_secondary="$(zerotier_port secondaryPort)"
-    zerotier_valid_port "$_zt_primary" &&
+    zerotier_valid_port "$_zt_primary" || return 1
+    _zt_mapping="$(zerotier_port portMappingEnabled)"
+    if [ "$_zt_secondary" = 0 ]; then
+        [ "$_zt_mapping" = false ] &&
+            [ "$(zerotier_port allowSecondaryPort)" = false ] &&
+            [ "$(zerotier_port tertiaryPort)" = 0 ] || return 1
+        _zt_expected_count=1
+    else
         zerotier_valid_port "$_zt_secondary" || return 1
-    _zt_expected_count=2
+        _zt_expected_count=2
+    fi
     _zt_tertiary=0
-    case "$(zerotier_port portMappingEnabled)" in
+    case "$_zt_mapping" in
         true|1)
             _zt_tertiary="$(zerotier_port tertiaryPort)"
             zerotier_valid_port "$_zt_tertiary" || return 1
@@ -200,10 +208,12 @@ zerotier_input_rule_set_match() {
     printf '%s\n' "$_zt_rule" | grep -Eq "(meta l4proto \\{ udp \\} th|udp) dport $_zt_primary" || return 1
     printf '%s\n' "$_zt_rule" | grep -q tcp && return 1
 
-    _zt_rule="$(printf '%s\n' "$_zt_owned" |
-        grep -F "input $_zt_secondary (secondaryPort)" | head -n 1)"
-    printf '%s\n' "$_zt_rule" | grep -Eq "(meta l4proto \{ udp \} th|udp) dport $_zt_secondary" || return 1
-    printf '%s\n' "$_zt_rule" | grep -q tcp && return 1
+    if [ "$_zt_secondary" != 0 ]; then
+        _zt_rule="$(printf '%s\n' "$_zt_owned" |
+            grep -F "input $_zt_secondary (secondaryPort)" | head -n 1)"
+        printf '%s\n' "$_zt_rule" | grep -Eq "(meta l4proto \{ udp \} th|udp) dport $_zt_secondary" || return 1
+        printf '%s\n' "$_zt_rule" | grep -q tcp && return 1
+    fi
 
     if [ "$_zt_tertiary" -gt 0 ]; then
         _zt_rule="$(printf '%s\n' "$_zt_owned" |

@@ -1,0 +1,1190 @@
+#!/bin/sh /etc/rc.common
+# Inline Ruby snippets in this service contain UTF-8 source.
+export LC_ALL=C.UTF-8
+# Copyright (c) 2019-2026 vernesong
+
+START=99
+STOP=15
+USE_PROCD=1
+
+. $IPKG_INSTROOT/usr/share/openclash/openclash_ps.sh
+. $IPKG_INSTROOT/usr/share/openclash/ruby.sh
+. $IPKG_INSTROOT/usr/share/openclash/log.sh
+. $IPKG_INSTROOT/usr/share/openclash/uci.sh
+. $IPKG_INSTROOT/usr/share/openclash/openclash_curl.sh
+
+# AX6 Guard V2 native ingress
+CLASH="/etc/openclash/clash"
+CLASH_CONFIG="/etc/openclash"
+CACHE_PATH="/etc/openclash/cache.db"
+LOG_FILE="/tmp/openclash.log"
+START_LOG="/tmp/openclash_start.log"
+QUICK_START_CHECK=false
+QUICK_START=true
+
+#获取订阅配置
+sub_info_get()
+{
+   local section="$1" address enabled name
+   config_get_bool "enabled" "$section" "enabled" "1"
+   config_get "address" "$section" "address" ""
+   config_get "name" "$section" "name" ""
+
+   if [ "$subscribe_enable" = "1" ]; then
+      return
+   fi
+
+   if [ "$enabled" -eq 0 ]; then
+      return
+   fi
+
+   if [ -z "$address" ]; then
+      return
+   fi
+
+   if [ -z "$name" ]; then
+      SUB_CONFIG_FILE="/etc/openclash/config/config.yaml"
+   else
+      SUB_CONFIG_FILE="/etc/openclash/config/$name.yaml"
+   fi
+
+   if [ "$SUB_CONFIG_FILE" != "$2" ]; then
+      return
+   fi
+
+   subscribe_enable=1
+}
+
+#配置文件选择
+config_choose()
+{
+if [ ! -f "$RAW_CONFIG_FILE" ]; then
+   config_load "openclash"
+   config_foreach sub_info_get "config_subscribe" "$RAW_CONFIG_FILE"
+   if [ "$subscribe_enable" = "1" ]; then
+      LOG_OUT "【$RAW_CONFIG_FILE】Config File Does Not Exist, You Have Set Subscription Information, Ready To Download..."
+      # First use is a synchronous download. Never report a successful
+      # start until this same request has reached service_started.
+      ( ax6_close_fd_if_open 8; ax6_close_fd_if_open 9; ax6_close_fd_if_open 1000
+        /usr/share/openclash/openclash.sh "$RAW_CONFIG_FILE" norestart
+      ) || exit 1
+      [ -s "$RAW_CONFIG_FILE" ] || exit 1
+   fi
+fi
+
+# A missing selection must not activate an unrelated profile.
+if [ ! -f "$RAW_CONFIG_FILE" ]; then
+   LOG_ERROR "Config Not Found"
+   exit 1
+fi
+
+CONFIG_NAME=$(echo "$RAW_CONFIG_FILE" |awk -F '/' '{print $5}' 2>/dev/null)
+HISTORY_PATH="/etc/openclash/history/${CONFIG_NAME%.*}.db"
+} >/dev/null 2>&1
+
+config_check()
+{
+   ruby /usr/share/openclash/ax6-stage.rb input "$RAW_CONFIG_FILE" &&
+      cp "$RAW_CONFIG_FILE" "$TMP_CONFIG_FILE" && chmod 0600 "$TMP_CONFIG_FILE" || {
+      LOG_ERROR "AX6 cannot validate or stage configuration"
+      exit 1
+   }
+}
+
+check_run_quick()
+{
+   if $QUICK_START_CHECK; then
+      return
+   fi
+
+   QUICK_START_CHECK=true
+
+   cat "/tmp/openclash.change" | while read -r i; do
+      file_path=$(echo "$i" |awk -F ' #edited time# ' '{print $1}')
+      if [ -z "$(grep "$file_path #edited time# $(date -r "$file_path")$" "/tmp/openclash.change")" ]; then
+         LOG_TIP "Because of the file【 $file_path 】modificated, Pause quick start..."
+         rm -rf /tmp/openclash.change
+         break
+      fi
+   done
+
+   if [ ! -f "/tmp/openclash.change" ]; then
+      QUICK_START=false
+   fi
+} >/dev/null 2>&1
+
+write_run_quick()
+{
+   : > "/tmp/openclash.change"
+   {
+      echo "/etc/config/openclash"
+      echo "$RAW_CONFIG_FILE"
+      echo "$CONFIG_FILE"
+      ls -d /etc/openclash/custom/* 2>/dev/null
+      ls -d /etc/openclash/overwrite/* 2>/dev/null
+   } | while read -r file; do
+      echo "$file #edited time# $(date -r "$file")" >> "/tmp/openclash.change"
+   done
+} >/dev/null 2>&1
+
+#运行模式处理
+do_run_mode()
+{
+   # State preparation has already read this option. Use exactly the
+   # published mode even if UCI changes while waiting for the apply lock.
+   en_mode=${AX6_EFFECTIVE_PAYLOAD%%'
+'*}
+   en_mode=${en_mode#en_mode=}
+   en_mode_tun=
+   case "$en_mode" in
+      fake-ip|redir-host|fake-ip-tun|redir-host-tun|fake-ip-mix|redir-host-mix) ;;
+      *) LOG_ERROR "AX6 cannot apply an unknown proxy mode"; exit 1 ;;
+   esac
+
+   if [ "$en_mode" = "fake-ip-tun" ]; then
+      en_mode_tun="1"
+      en_mode="fake-ip"
+   fi
+
+   if [ "$en_mode" = "redir-host-tun" ]; then
+      en_mode_tun="1"
+      en_mode="redir-host"
+   fi
+
+   if [ "$en_mode" = "redir-host-mix" ]; then
+      en_mode_tun="2"
+      en_mode="redir-host"
+   fi
+
+   if [ "$en_mode" = "fake-ip-mix" ]; then
+      en_mode_tun="2"
+      en_mode="fake-ip"
+   fi
+}
+
+do_run_file()
+{
+
+   # One ROM-pinned core. No metadata writes, alternative core or downloader.
+   ax6_profile || return 1
+   core_type=Meta
+   [ -x /usr/libexec/ax6-guard-exec ] && [ -x /etc/openclash/core/clash_meta ]
+}
+
+# AX6 apply serialization v1 begin
+# Serialize service confirmation and stop with the other policy writers.
+# RT-08: /var/lock/ax6-net-apply.lock is shared with ax6-zerotier-reconcile
+# and ax6-openclash-zerotier-bypass (bounded flock, unified net apply lock).
+# A marker exported by a caller is not a lock owned by this init script.
+ax6_apply_lock_held=0
+ax6_apply_lock_acquire()
+{
+   if ! command -v flock >/dev/null 2>&1; then
+      LOG_WARN "AX6 apply lock unavailable: missing flock"
+      return 1
+   fi
+   [ "${ax6_apply_lock_held:-0}" = "1" ] && return 0
+   local ax6_apply_lock_file=${AX6_APPLY_LOCK_FILE:-${AX6_NET_APPLY_LOCK_FILE:-/var/lock/ax6-net-apply.lock}}
+   local ax6_apply_lock_tries=${AX6_APPLY_LOCK_TRIES:-${AX6_NET_APPLY_LOCK_TRIES:-12}}
+   local ax6_apply_lock_try=0
+   case "$ax6_apply_lock_tries" in
+      ''|*[!0-9]*|0*|????*) LOG_WARN "AX6 apply lock: invalid retry count"; return 1 ;;
+   esac
+   exec 8>>"$ax6_apply_lock_file" || return 1
+   while :; do
+      if flock -n 8; then
+         ax6_apply_lock_held=1
+         return 0
+      fi
+      ax6_apply_lock_try=$((ax6_apply_lock_try + 1))
+      if [ "$ax6_apply_lock_try" -ge "$ax6_apply_lock_tries" ]; then
+         LOG_WARN "AX6 apply lock timeout after ${ax6_apply_lock_tries} attempts"
+         break
+      fi
+      sleep 1
+   done
+   exec 8>&-
+   return 1
+}
+ax6_stop_token_changed()
+{
+   local ax6_stop_token_now=
+   [ ! -r "${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token}" ] || read -r ax6_stop_token_now < "${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token}"
+   [ "$ax6_stop_token_now" != "${ax6_check_stop_token:-}" ]
+}
+ax6_close_fd_if_open()
+{
+   local ax6_fd=$1
+   case "$ax6_fd" in ''|*[!0-9]*) return 0 ;; esac
+   if [ -e "/proc/self/fd/$ax6_fd" ] || [ -e "/dev/fd/$ax6_fd" ]; then
+      eval "exec ${ax6_fd}>&-" 2>/dev/null || true
+   fi
+}
+ax6_apply_lock_release()
+{
+   [ "${ax6_apply_lock_held:-0}" = "1" ] || return 0
+   flock -u 8 2>/dev/null || true
+   ax6_close_fd_if_open 8
+   ax6_apply_lock_held=0
+   return 0
+}
+ax6_job_stop_matches()
+{
+   local path=${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token} observed=absent extra
+   [ "${AX6_JOB_STOP_EXPECTED+x}" = x ] || return 0
+   [ ! -L "$path" ] || return 1
+   if [ -e "$path" ]; then
+      [ -f "$path" ] || return 1
+      {
+         IFS= read -r observed || return 1
+         if IFS= read -r extra || [ -n "$extra" ]; then return 1; fi
+      } < "$path" || return 1
+      case "$observed" in ''|*[!0-9\ ]*|*' '*' '*|' '*|*' ') return 1 ;; *' '*) ;; *) return 1 ;; esac
+   fi
+   [ "$AX6_JOB_STOP_EXPECTED" = "$observed" ]
+}
+
+# Read the original NUL-delimited values, including when a value contains
+# newlines. No copies of the full process environment leave this shell.
+ax6_process_tx()
+{
+   local field
+   # Target ash supports NUL-delimited read. Verified with the ROM applet.
+   # shellcheck disable=SC3045
+   while IFS= read -r -d '' field; do
+      [ "$field" != "$2" ] || return 0
+   done < "/proc/$1/environ"
+   return 1
+}
+
+ax6_watchdog_wait()
+{
+   local attempt=0 pid
+   ax6_state_valid_request "$1" || return 1
+   while [ "$attempt" -lt 12 ]; do
+      ax6_stop_token_changed && return 1
+      pid=$(ubus -t 2 call service list '{"name":"openclash-watchdog"}' 2>/dev/null |
+         jsonfilter -e '@["openclash-watchdog"].instances["openclash-watchdog"].pid' 2>/dev/null)
+      case "$pid" in ''|0*|1|*[!0-9]*) ;;
+         *) ax6_process_tx "$pid" "AX6_WD_TX=$1" 2>/dev/null && return 0 ;;
+      esac
+      attempt=$((attempt + 1))
+      [ "$attempt" -ge 12 ] || sleep 1
+   done
+   LOG_WARN "AX6 procd: watchdog generation unavailable"
+   return 1
+}
+
+# Query only this service, never print the ubus response (contains credentials).
+# A set/add can publish a new environment while the old PID is still alive.
+ax6_core_read()
+{
+   local doc fields actual config
+   doc=$(ubus -t 2 call service list '{"name":"openclash"}' 2>/dev/null) || return 1
+   fields=$(printf '%s\n' "$doc" | jsonfilter \
+      -e '@.openclash.instances.openclash.running' \
+      -e '@.openclash.instances.openclash.pid' \
+      -e '@.openclash.instances.openclash.incarnation' \
+      -e '@.openclash.instances.openclash.env.AX6_CORE_TX' \
+      -e '@.openclash.instances.openclash.command[6]' 2>/dev/null) || return 1
+   {
+      IFS= read -r actual && [ "$actual" = true ] &&
+      IFS= read -r ax6_pid && IFS= read -r ax6_inc &&
+      IFS= read -r ax6_seen && IFS= read -r config && ! IFS= read -r actual
+   } <<AX6_DESCRIPTOR
+$fields
+AX6_DESCRIPTOR
+   [ "$?" = 0 ] || return 1
+   case "$ax6_pid" in ''|0*|1|*[!0-9]*) return 1 ;; esac
+   case "$ax6_inc" in ''|0*|*[!0-9]*) return 1 ;; esac
+   ax6_state_valid_request "$ax6_seen" || return 1
+   [ "$config" = /tmp/ax6-openclash/config.yaml ] &&
+      ax6_process_tx "$ax6_pid" "AX6_CORE_TX=$ax6_seen" 2>/dev/null &&
+      actual=$(readlink "/proc/$ax6_pid/exe") &&
+      [ "$actual" = /etc/openclash/core/clash_meta ] &&
+      [ "/proc/$ax6_pid/exe" -ef /etc/openclash/core/clash_meta ] &&
+      awk '
+        $1=="Uid:" || $1=="Gid:" {
+          if (NF!=5 || $2!=51951 || $3!=51951 || $4!=51951 || $5!=51951) exit 1
+          ids++
+        }
+        $1=="Groups:" { if (NF>3) exit 1; for (i=2;i<=NF;i++) if ($i!=51951) exit 1; groups++ }
+        $1 ~ /^Cap(Inh|Prm|Eff|Amb):$/ { if ($2 !~ /^0+$/) exit 1; caps++ }
+        $1=="NoNewPrivs:" { if ($2!=1) exit 1; nnp++ }
+        END { if (ids!=2 || caps!=4 || groups!=1 || nnp!=1) exit 1 }
+      ' "/proc/$ax6_pid/status" && ax6_process_tx "$ax6_pid" "AX6_CORE_TX=$ax6_seen" 2>/dev/null
+}
+
+ax6_core_wait()
+{
+   local attempt=0 ax6_pid ax6_inc ax6_seen
+   ax6_state_valid_request "$1" || return 1
+   while [ "$attempt" -lt 12 ]; do
+      ax6_stop_token_changed && return 1
+      if ax6_core_read && [ "$ax6_seen" = "$1" ] &&
+         [ "$ax6_pid" != "$2" ] && [ "$ax6_inc" != "$3" ]; then
+         ax6_stop_token_changed && return 1
+         return 0
+      fi
+      attempt=$((attempt + 1))
+      [ "$attempt" -ge 12 ] || sleep 1
+   done
+   LOG_WARN "AX6 procd: no matching running core after submission"
+   return 1
+}
+
+ax6_profile()
+{
+   [ "$small_flash_memory" = 0 ] && [ -z "$OIX_TOKEN$OIX_PARAMS$SECRET_KEY" ] &&
+      [ "$smart_enable" = 0 ] && [ -z "$en_mode_tun" ] &&
+      [ "$en_mode" = redir-host ] && [ "$enable_udp_proxy" = 0 ] &&
+      [ "${enable_v6_udp_proxy:-0}" = 0 ] && [ "${ipv6_mode:-0}" = 0 ] &&
+      [ "$router_self_proxy" = 0 ] && [ "$enable_redirect_dns" = 0 ] &&
+      [ "$dns_port" = 7874 ] &&
+      [ "$proxy_port" = 7892 ] && [ "$http_port" = 7890 ] || return 1
+   case "$core_type" in ''|Meta) ;; *) return 1 ;; esac
+   case "$AX6_GUARD_MODE" in proxy|redirect) ;; *) return 1 ;; esac
+}
+
+ax6_define_core()
+{
+   ax6_state_valid_request "$1" && [ -s "$CONFIG_FILE" ] && ax6_profile || return 1
+   /usr/sbin/ax6-guard-v2 register-proxy || return 1
+   ruby /usr/share/openclash/ax6-stage.rb run "$CONFIG_FILE" "$AX6_GUARD_MODE" "$cn_port" || return 1
+   procd_open_instance "openclash" || return 1
+   procd_set_param env AX6_CORE_TX="$1" AX6_GUARD_MODE="$AX6_GUARD_MODE" || return 1
+   procd_set_param command /usr/libexec/ax6-guard-exec proxy /etc/openclash/core/clash_meta -d /tmp/ax6-openclash/runtime -f /tmp/ax6-openclash/config.yaml || return 1
+   procd_set_param user ax6proxy || return 1
+   procd_set_param group ax6proxy || return 1
+   procd_set_param limits core="0 0" nproc="unlimited" as="unlimited" memlock="unlimited" nofile="1000000 1000000" || return 1
+   # A crash revokes this generation. Never auto-respawn using its old lease.
+   procd_set_param stderr 0 || return 1
+   procd_set_param no_new_privs 1 || return 1
+   procd_close_instance
+}
+
+# Job dispatch is acknowledged only for this exact request and applied
+# generation. The asynchronous checker keeps running after a timeout. Do
+# not retry a potentially delivered restart and do not keep the procd lock.
+ax6_job_confirm()
+{
+   local attempt=0 file=${AX6_FW_EFFECTIVE_STATE:-/tmp/ax6-openclash-effective.state}
+   local ax6_gen=$AX6_EFFECTIVE_GEN ax6_payload=$AX6_EFFECTIVE_PAYLOAD
+   local ax6_pid ax6_inc ax6_seen
+   ax6_close_fd_if_open 1000
+   [ "$AX6_EFFECTIVE_OWNER" = start ] && [ "$AX6_EFFECTIVE_REQUEST" = "$ax6_start_expected" ] &&
+      ax6_state_valid_request "$ax6_start_expected" || return 1
+   while [ "$attempt" -lt 30 ]; do
+      ax6_stop_token_changed && return 1
+      [ -f "$file" ] && [ ! -L "$file" ] || return 1
+      if ax6_state_matches "$file" "$ax6_gen" "$AX6_EFFECTIVE_TIME" "$ax6_start_expected" start; then
+         ax6_core_read && [ "$ax6_seen" = "$ax6_start_expected" ] &&
+            ax6_watchdog_wait "$ax6_start_expected" &&
+            ax6_state_matches "$file" "$ax6_gen" "$AX6_EFFECTIVE_TIME" "$ax6_start_expected" start &&
+            ! ax6_stop_token_changed
+         return $?
+      fi
+      # Atomic replacement permits a pending -> applied transition between
+      # the two reads. Recheck applied once before rejecting a changed owner.
+      if ! ax6_state_matches "$file" "" "$AX6_EFFECTIVE_TIME" "$ax6_start_expected" start; then
+         ax6_state_matches "$file" "$ax6_gen" "$AX6_EFFECTIVE_TIME" "$ax6_start_expected" start || return 1
+      fi
+      attempt=$((attempt + 1))
+      [ "$attempt" -ge 30 ] || sleep 1
+   done
+   LOG_WARN "AX6 job: restart submitted, no confirmed firewall generation"
+   return 1
+}
+
+# A package transition blocks unrelated service mutations while the init
+# inode is replaced. Only the external coordinator can finish its own phase.
+ax6_plugin_gate()
+{
+   local dir=/etc/ax6-openclash-transaction schema tx phase rest
+   if [ ! -e "$dir/state" ] && [ ! -L "$dir/state" ]; then
+      [ -z "${AX6_PLUGIN_TX:-}" ]
+      return $?
+   fi
+   [ ! -L "$dir" ] && [ -f "$dir/state" ] && [ ! -L "$dir/state" ] || return 1
+   if [ "$1" = stop ] && [ -z "${AX6_PLUGIN_TX:-}" ]; then
+      # Record cancellation even when rc.common must not continue to kill.
+      : > "$dir/cancel"
+      return 1
+   fi
+   read -r schema tx phase rest < "$dir/state" || return 1
+   [ "$schema" = v1 ] && [ -n "$tx" ] && [ "$tx" = "${AX6_PLUGIN_TX:-}" ] || return 1
+   case "$1:$phase" in start:resuming|start:restoring-service|stop:stopping) ;; *) return 1 ;; esac
+   [ ! -e "$dir/cancel" ] && [ "${AX6_JOB_STOP_EXPECTED+x}" = x ] &&
+      flock -n 1000 && ax6_job_stop_matches
+}
+# AX6 apply serialization v1 end
+check_core_status()
+{
+   # The proxy and private resolver use one service generation. They do
+   # not own the system dnsmasq, the generic fw4 chains or policy routing.
+   local ax6_pid ax6_inc ax6_seen
+   [ "$1" = start ] && ax6_profile || return 1
+   ax6_core_read && [ "$ax6_seen" = "$ax6_start_expected" ] || return 1
+   /usr/sbin/ax6-guard-v2 oc-ready "$ax6_start_expected" "$AX6_GUARD_MODE" "$cn_port" || return 1
+   ax6_apply_lock_acquire || return 1
+   ax6_stop_token_changed && return 1
+   ax6_core_read && [ "$ax6_seen" = "$ax6_start_expected" ] || return 1
+   ax6_mark_effective_state_applied || return 1
+   write_run_quick || LOG_WARN "AX6 quick start metadata unavailable"
+   return 0
+} >/dev/null 2>&1
+
+start_run_core()
+{
+   ulimit -SHn 1000000
+   ulimit -v unlimited
+   ulimit -u unlimited
+
+   local check_file="$CONFIG_FILE"
+   if ! $QUICK_START; then check_file="$TMP_CONFIG_FILE"; fi
+   (
+      # No cleanup until we own the validator. A different process may
+      # still be reading the only staging slot.
+      flock -n 7 || exit 1
+      ruby /usr/share/openclash/ax6-stage.rb preflight "$check_file" "$AX6_GUARD_MODE" "$cn_port" &&
+         /usr/libexec/ax6-guard-exec check
+      ax6_check_status=$?
+      rm -f /tmp/ax6-openclash/check.yaml || exit 1
+      exit "$ax6_check_status"
+   ) 7>>/tmp/lock/ax6-core-check.lock || {
+      LOG_ERROR "AX6 normalized configuration rejected before activation"
+      exit 1
+   }
+   if ! $QUICK_START; then
+      /usr/sbin/ax6-guard-v2 oc-install "$TMP_CONFIG_FILE" "$CONFIG_FILE" "$ax6_render_owner" "$ax6_input_hash" || {
+         LOG_ERROR "AX6 cannot install core configuration"
+         exit 1
+      }
+      rm -rf "$TMP_CONFIG_FILE"
+   fi
+   ax6_define_core "$AX6_EFFECTIVE_REQUEST"
+} >/dev/null 2>&1
+
+# The V1 route, DNS, firewall and remote script renderers are not
+# service owners here. Keep only the pinned, local customization.
+ax6_validate_source()
+{
+   local edits
+   edits=$(uci -q changes openclash) && [ -z "$edits" ] || return 1
+   [ "$(uci_get_config redirect_dns || echo 0)" = 0 ] || return 1
+   if uci -q get 'openclash.@overwrite[0]' >/dev/null; then return 1; fi
+   # Enabled external overrides need separate review. Never evaluate
+   # downloaded shell, Ruby, UCI or cron text as part of a subscription.
+   ax6_unsafe_override=0
+   config_load openclash || return 1
+   config_foreach ax6_override_state config_overwrite
+   [ "$ax6_unsafe_override" = 0 ]
+}
+
+ax6_override_state()
+{
+   local flag
+   config_get flag "$1" enable
+   [ "$flag" = 0 ] || ax6_unsafe_override=1
+}
+
+# AX6 state generation v1 begin
+ax6_publish_effective_state()
+{
+   local ax6_effective_state="${AX6_FW_EFFECTIVE_STATE:-/tmp/ax6-openclash-effective.state}"
+   AX6_EFFECTIVE_GEN='' AX6_EFFECTIVE_REQUEST='' AX6_EFFECTIVE_OWNER=''
+   AX6_EFFECTIVE_PAYLOAD='' AX6_EFFECTIVE_TIME='' AX6_EFFECTIVE_HINT=''
+   ax6_state_publish_locked 7>>"${ax6_effective_state}.lock"
+}
+ax6_state_new_request()
+{
+   # Independent of the payload, PID, boot time and clock resolution.
+   if [ -r /proc/sys/kernel/random/uuid ]; then
+      # Read the sysctl in one buffer, not one byte per shell read.
+      ax6_request=$(cat /proc/sys/kernel/random/uuid)
+   else
+      ax6_request=$(uuidgen)
+   fi
+}
+ax6_state_valid_request()
+{
+   case "$1" in *[!0-9a-fA-F-]*|*-*-*-*-*-*) return 1 ;; esac
+   case "$1" in ????????-????-4???-[89aAbB]???-????????????) return 0 ;; *) return 1 ;; esac
+}
+ax6_state_uptime()
+{
+   [ -r /proc/uptime ] || return 1
+   IFS=. read -r ax6_published_at _ax6_fraction < /proc/uptime || return 1
+   case "$ax6_published_at" in ''|*[!0-9]*|0?*|??????????*) return 1 ;; esac
+   return 0
+}
+ax6_state_matches()
+{
+   # Compare all bytes, including field order, final newline and request ID.
+   cmp -s "$1" - <<AX6_STATE
+$ax6_payload
+generation=$ax6_gen
+applied=$2
+published_at=$3
+request_id=$4
+owner=$5
+AX6_STATE
+}
+ax6_state_read_matching()
+{
+   local ax6_i=0 ax6_line
+   [ -f "$ax6_effective_state" ] && [ -r "$ax6_effective_state" ] || return 1
+   while IFS= read -r ax6_line; do
+      ax6_i=$((ax6_i + 1))
+      case "$ax6_i" in
+         11) [ "$ax6_line" = "generation=$ax6_gen" ] || return 1 ;;
+         12) ax6_prior_applied=${ax6_line#applied=} ;;
+         13) ax6_prior_time=${ax6_line#published_at=} ;;
+         14) ax6_prior_request=${ax6_line#request_id=} ;;
+         15) ax6_prior_owner=${ax6_line#owner=}; break ;;
+      esac
+   done < "$ax6_effective_state"
+   [ "$ax6_i" -eq 15 ] || return 1
+   case "$ax6_prior_applied" in ''|"$ax6_gen") ;; *) return 1 ;; esac
+   case "$ax6_prior_time" in ''|*[!0-9]*|0?*|??????????*) return 1 ;; esac
+   case "$ax6_prior_owner" in start|restore|reload|stop) ;; *) return 1 ;; esac
+   [ "$ax6_prior_owner" != stop ] || [ -z "$ax6_prior_applied" ] || return 1
+   ax6_state_valid_request "$ax6_prior_request" &&
+      ax6_state_matches "$ax6_effective_state" "$ax6_prior_applied" "$ax6_prior_time" "$ax6_prior_request" "$ax6_prior_owner"
+}
+ax6_state_commit()
+{
+   local ax6_effective_tmp="${ax6_effective_state}.tmp.$$"
+   if [ ! -d "$ax6_effective_state" ] &&
+      printf '%s\n' "$ax6_payload" "generation=$ax6_gen" "applied=$1" \
+         "published_at=$ax6_published_at" "request_id=$ax6_request" "owner=$ax6_owner" > "$ax6_effective_tmp" &&
+      ax6_state_matches "$ax6_effective_tmp" "$1" "$ax6_published_at" "$ax6_request" "$ax6_owner" &&
+      chmod 644 "$ax6_effective_tmp" &&
+      mv -f "$ax6_effective_tmp" "$ax6_effective_state" &&
+      [ ! -e "$ax6_effective_tmp" ]; then
+      ax6_state_matches "$ax6_effective_state" "$1" "$ax6_published_at" "$ax6_request" "$ax6_owner" && return 0
+      rm -f "$ax6_effective_state" 2>/dev/null
+   fi
+   rm -f "$ax6_effective_tmp" 2>/dev/null
+   return 1
+}
+ax6_state_prepare()
+{
+   local ax6_raw_en_mode ax6_value
+   ax6_raw_en_mode=$(uci_get_config "en_mode") || return 1
+   for ax6_value in "$ax6_raw_en_mode" "${ipv6_enable:-0}" "${ipv6_mode:-0}" \
+      "${enable_udp_proxy:-1}" "${enable_v6_udp_proxy:-0}" "${fakeip_range:-0}" \
+      "${fakeip_range6:-0}" "${fake_ip_range6_enable:-0}" "${router_self_proxy:-1}" \
+      "${enable_redirect_dns:-1}"; do
+      case "$ax6_value" in ''|*'
+'*) return 1 ;; esac
+   done
+   ax6_payload="en_mode=$ax6_raw_en_mode
+ipv6_enable=${ipv6_enable:-0}
+ipv6_mode=${ipv6_mode:-0}
+enable_udp_proxy=${enable_udp_proxy:-1}
+enable_v6_udp_proxy=${enable_v6_udp_proxy:-0}
+fakeip_range=${fakeip_range:-0}
+fakeip_range6=${fakeip_range6:-0}
+fake_ip_range6_enable=${fake_ip_range6_enable:-0}
+router_self_proxy=${router_self_proxy:-1}
+enable_redirect_dns=${enable_redirect_dns:-1}"
+   ax6_gen=$(sha256sum <<AX6_PAYLOAD
+$ax6_payload
+AX6_PAYLOAD
+   ) || return 1
+   ax6_gen=${ax6_gen%% *}
+   case "$ax6_gen" in *[!0-9a-f]*) return 1 ;; esac
+   [ "${#ax6_gen}" -eq 64 ] && ax6_state_new_request && ax6_state_valid_request "$ax6_request" && ax6_state_uptime
+}
+ax6_state_publish_locked()
+{
+   # fd 7 is scoped to this call. Never wait while holding procd/apply locks.
+   flock -n 7 || { LOG_WARN "AX6 effective state publication lock unavailable"; return 1; }
+   local ax6_gen ax6_payload ax6_request ax6_published_at _ax6_fraction ax6_applied=
+   local ax6_prior_applied ax6_prior_time ax6_prior_request ax6_prior_owner ax6_owner
+   case "${ax6_fresh_state:-0}" in
+      start|restore) ax6_owner=$ax6_fresh_state ;;
+      1) ax6_owner=stop ;;
+      *) ax6_owner=reload ;;
+   esac
+   if ! ax6_state_prepare; then
+      rm -f "$ax6_effective_state" 2>/dev/null
+      LOG_WARN "AX6 effective state generation failed; removed stale state"
+      return 1
+   fi
+   if { [ "$ax6_owner" = reload ] || [ "$ax6_owner" = restore ]; } && ax6_state_read_matching &&
+      [ "$ax6_prior_time" -le "$ax6_published_at" ]; then
+      ax6_applied=$ax6_prior_applied
+      # Re-reading pending input must not renew the watchdog grace period.
+      if [ -z "$ax6_applied" ]; then
+         # A no-op or rate-limited reload can otherwise orphan the only
+         # worker responsible for installing the initial firewall.
+         if { [ "$ax6_prior_owner" = start ] || [ "$ax6_prior_owner" = restore ]; } &&
+            [ $((ax6_published_at - ax6_prior_time)) -lt 120 ]; then
+            LOG_WARN "AX6 same configuration still starting; reload deferred"
+            return 1
+         fi
+         # Restore starts a new worker after subscription download. Its
+         # grace period starts now, even if revert ran minutes earlier.
+         if [ "$ax6_owner" = reload ]; then ax6_published_at=$ax6_prior_time; fi
+      fi
+   fi
+   # fw4 already replaced its main table. Even identical input must be
+   # reconfirmed. Leave pending if fd8 admission or the probe fails.
+   if [ -n "${ax6_fw4_start:-}" ] || [ "$ax6_owner" = restore ]; then ax6_applied=; fi
+   if ! ax6_state_commit "$ax6_applied"; then
+      rm -f "$ax6_effective_state" 2>/dev/null
+      LOG_WARN "AX6 effective state publish failed; removed stale state"
+      return 1
+   fi
+   AX6_EFFECTIVE_GEN=$ax6_gen
+   AX6_EFFECTIVE_REQUEST=$ax6_request
+   AX6_EFFECTIVE_OWNER=$ax6_owner
+   AX6_EFFECTIVE_PAYLOAD=$ax6_payload
+   AX6_EFFECTIVE_TIME=$ax6_published_at
+   AX6_EFFECTIVE_HINT=$ax6_applied
+   return 0
+}
+ax6_mark_effective_state_applied()
+{
+   local ax6_expected_gen="${1:-${AX6_EFFECTIVE_GEN:-}}"
+   if ! ax6_update_state_stamp "$ax6_expected_gen" "$ax6_expected_gen"; then
+      LOG_ERROR "AX6 firewall installed but effective state confirmation failed"
+      return 1
+   fi
+   return 0
+}
+ax6_clear_effective_state_applied()
+{
+   if ! ax6_update_state_stamp "${AX6_EFFECTIVE_GEN:-}" ""; then
+      LOG_ERROR "AX6 cannot invalidate effective state before firewall update"
+      return 1
+   fi
+   return 0
+}
+ax6_update_state_stamp()
+{
+   local ax6_effective_state="${AX6_FW_EFFECTIVE_STATE:-/tmp/ax6-openclash-effective.state}"
+   ax6_state_stamp_locked "$1" "$2" 7>>"${ax6_effective_state}.lock"
+}
+ax6_state_stamp_locked()
+{
+   local ax6_gen="${AX6_EFFECTIVE_GEN:-}" ax6_payload="${AX6_EFFECTIVE_PAYLOAD:-}"
+   local ax6_request="${AX6_EFFECTIVE_REQUEST:-}" ax6_published_at="${AX6_EFFECTIVE_TIME:-}"
+   local ax6_prior_applied ax6_owner="${AX6_EFFECTIVE_OWNER:-}"
+   flock -n 7 || return 1
+   [ "${#ax6_gen}" -eq 64 ] && [ "$1" = "$ax6_gen" ] && [ -n "$ax6_payload" ] || return 1
+   # A stop invalidates ownership. It never installs a ruleset to confirm.
+   [ "$ax6_owner" != stop ] || return 1
+   case "$2" in ''|"$ax6_gen") ;; *) return 1 ;; esac
+   # The local hint selects a comparison, never authorizes a write.
+   # Compare every byte under fd7, including the final newline. A sibling
+   # may have updated applied for this same request. Only that bit may vary.
+   [ -f "$ax6_effective_state" ] && [ ! -L "$ax6_effective_state" ] || return 1
+   case "$ax6_owner" in start|restore|reload) ;; *) return 1 ;; esac
+   case "$ax6_published_at" in ''|*[!0-9]*|0?*|??????????*) return 1 ;; esac
+   ax6_state_valid_request "$ax6_request" || return 1
+   ax6_prior_applied=${AX6_EFFECTIVE_HINT:-}
+   case "$ax6_prior_applied" in ''|"$ax6_gen") ;; *) return 1 ;; esac
+   if ax6_state_matches "$ax6_effective_state" "$ax6_prior_applied" "$ax6_published_at" "$ax6_request" "$ax6_owner"; then
+      :
+   else
+      [ "$?" = 1 ] || return 1
+      if [ -z "$ax6_prior_applied" ]; then ax6_prior_applied=$ax6_gen; else ax6_prior_applied=; fi
+      ax6_state_matches "$ax6_effective_state" "$ax6_prior_applied" "$ax6_published_at" "$ax6_request" "$ax6_owner" || return 1
+   fi
+   if [ "$ax6_prior_applied" != "$2" ]; then ax6_state_commit "$2" || return 1; fi
+   AX6_EFFECTIVE_HINT=$2
+   return 0
+}
+# AX6 state generation v1 end
+get_config()
+{
+   RAW_CONFIG_FILE=$(uci_get_config "config_path")
+   CFG_NAME=$(basename "$RAW_CONFIG_FILE" 2>/dev/null)
+   CONFIG_FILE="/etc/openclash/${CFG_NAME}"
+   TMP_CONFIG_FILE="/tmp/${CFG_NAME}"
+   CFG_NO_EXT_NAME="${CFG_NAME%.*}"
+   SECRET_KEY=$(uci_get_age_secret_keys "$CFG_NO_EXT_NAME")
+   OIX_TOKEN=$(uci_get_config "oix_token")
+   OIX_PARAMS=$(uci_get_config "oix_params")
+   enable=$(uci_get_config "enable")
+   enable_custom_clash_rules=$(uci_get_config "enable_custom_clash_rules")
+   # The controller secret is read only by the final local renderer.
+   cn_port=$(uci_get_config "cn_port")
+   AX6_GUARD_MODE=$(uci_get_config "ax6_guard_mode" || echo redirect)
+   proxy_port=$(uci_get_config "proxy_port")
+   tproxy_port=$(uci_get_config "tproxy_port" || echo 7895)
+   proxy_mode=$(uci_get_config "proxy_mode")
+   ipv6_enable=$(uci_get_config "ipv6_enable")
+   ipv6_dns=$(uci_get_config "ipv6_dns" || echo 0)
+   ipv6_mode=$(uci_get_config "ipv6_mode" || echo 0)
+   enable_v6_udp_proxy=$(uci_get_config "enable_v6_udp_proxy" || echo 0)
+   http_port=$(uci_get_config "http_port")
+   socks_port=$(uci_get_config "socks_port")
+   enable_redirect_dns=$(uci_get_config "enable_redirect_dns" || echo 1)
+   if [ "$(uci_get_config "fakeip_range")"  == "0" ]; then
+      fakeip_range=$(ruby_read "$RAW_CONFIG_FILE" "['dns']['fake-ip-range']")
+   else
+      fakeip_range=$(uci_get_config "fakeip_range")
+   fi
+   [ -z "$fakeip_range" ] && fakeip_range="198.18.0.1/16"
+
+   if [ "$(uci_get_config "fakeip_range6")"  == "0" ]; then
+      fakeip_range6=$(ruby_read "$RAW_CONFIG_FILE" "['dns']['fake-ip-range6']")
+   else
+      fakeip_range6=$(uci_get_config "fakeip_range6")
+   fi
+   if [ -z "$fakeip_range6" ]; then
+      fakeip_range6="2001:2::1/64"
+      fake_ip_range6_enable=0
+   else
+      fake_ip_range6_enable=1
+   fi
+
+   lan_interface_name=$(uci_get_config "lan_interface_name" || echo 0)
+   if [ "$lan_interface_name" = "0" ]; then
+      lan_ip=$(uci -q get network.lan.ipaddr 2>/dev/null | awk -F '/' '{print $1}' 2>/dev/null | tr -d '\n' || ip address show $(uci -q -p /tmp/state get network.lan.ifname || uci -q -p /tmp/state get network.lan.device) | grep -w "inet" 2>/dev/null |grep -Eo 'inet [0-9\.]+' | awk '{print $2}' | head -1 | tr -d '\n' || ip addr show 2>/dev/null | grep -w 'inet' | grep 'global' | grep 'brd' | grep -Eo 'inet [0-9\.]+' | awk '{print $2}' | head -n 1 | tr -d '\n')
+   else
+      lan_ip=$(ip address show $lan_interface_name 2>/dev/null | grep -w "inet" 2>/dev/null | grep -Eo 'inet [0-9\.]+' | awk '{print $2}' | head -1 | tr -d '\n')
+   fi
+
+   wan_ip4s=$(/usr/share/openclash/openclash_get_network.lua "wanip" 2>/dev/null)
+   # AX6 RT-09: exclude utun* from @localnetwork6 (fake-ip6 /126 overlaps fakeip_range6).
+   wan_ip6s=$(ifconfig 2>/dev/null | awk '/^[^[:space:]]/ { iface=$1 } /inet6 addr/ && iface !~ /^utun/ { print $3 }' 2>/dev/null)
+   log_level=$(uci_get_config "log_level")
+   intranet_allowed=$(uci_get_config "intranet_allowed")
+   enable_udp_proxy=$(uci_get_config "enable_udp_proxy" || echo 1)
+   disable_udp_quic=$(uci_get_config "disable_udp_quic")
+   operation_mode=$(uci_get_config "operation_mode")
+   lan_ac_mode=$(uci_get_config "lan_ac_mode")
+   enable_rule_proxy=$(uci_get_config "enable_rule_proxy")
+   stack_type=$(uci_get_config "stack_type")
+   stack_type_v6=$(uci_get_config "stack_type_v6" || echo "mips")
+   china_ip_route=$(uci_get_config "china_ip_route"); [[ "$china_ip_route" != "0" && "$china_ip_route" != "1" && "$china_ip_route" != "2" ]] && china_ip_route=0
+   china_ip6_route=$(uci_get_config "china_ip6_route"); [[ "$china_ip6_route" != "0" && "$china_ip6_route" != "1" && "$china_ip6_route" != "2" ]] && china_ip6_route=0
+   small_flash_memory=$(uci_get_config "small_flash_memory")
+   mixed_port=$(uci_get_config "mixed_port")
+   interface_name=$(uci_get_config "interface_name" || echo 0)
+   common_ports=$(uci_get_config "common_ports")
+   dns_port=$(uci_get_config "dns_port")
+   store_fakeip=$(uci_get_config "store_fakeip" || echo 0)
+   bypass_gateway_compatible=$(uci_get_config "bypass_gateway_compatible" || echo 0)
+   core_version=$(uci_get_config "core_version" || echo 0)
+   router_self_proxy=$(uci_get_config "router_self_proxy" || echo 1)
+   enable_meta_sniffer=$(uci_get_config "enable_meta_sniffer" || echo 0)
+   enable_meta_sniffer_custom=$(uci_get_config "enable_meta_sniffer_custom" || echo 0)
+   geodata_loader=$(uci_get_config "geodata_loader" || echo 0)
+   enable_geoip_dat=$(uci_get_config "enable_geoip_dat" || echo 0)
+   enable_tcp_concurrent=$(uci_get_config "enable_tcp_concurrent" || echo 0)
+   append_default_dns=$(uci_get_config "append_default_dns" || echo 0)
+   enable_meta_sniffer_pure_ip=$(uci_get_config "enable_meta_sniffer_pure_ip" || echo 0)
+   find_process_mode=$(uci_get_config "find_process_mode" || echo 0)
+   upnp_lease_file=$(uci -q get upnpd.config.upnp_lease_file)
+   enable_unified_delay=$(uci_get_config "enable_unified_delay" || echo 0)
+   enable_respect_rules=$(uci_get_config "enable_respect_rules" || echo 0)
+   intranet_allowed_wan_name=$(uci_get_config "intranet_allowed_wan_name" || echo 0)
+   custom_fakeip_filter_mode=$(uci_get_config "custom_fakeip_filter_mode" || echo "blacklist")
+   iptables_compat=$(iptables -m owner -h 2>/dev/null | grep "owner match options" || command -v fw4 || echo 0)
+   disable_quic_go_gso=$(uci_get_config "disable_quic_go_gso" || echo 0)
+   smart_enable=$(uci_get_config "smart_enable" || echo 0)
+   cors_allow=$(uci_get_config "dashboard_forward_domain" || echo 0)
+   geo_custom_url=$(uci_get_config "geo_custom_url" || echo 0)
+   geoip_custom_url=$(uci_get_config "geoip_custom_url" || echo 0)
+   geosite_custom_url=$(uci_get_config "geosite_custom_url" || echo 0)
+   geoasn_custom_url=$(uci_get_config "geoasn_custom_url" || echo 0)
+   global_ua=$(uci_get_config "global_ua" || echo 0)
+   auto_smart_switch=$(uci_get_config "auto_smart_switch" || echo 0)
+   lgbm_auto_update=$(uci_get_config "lgbm_auto_update" || echo 0)
+   lgbm_custom_url=$(uci_get_config "lgbm_custom_url" || echo "https://github.com/vernesong/mihomo/releases/download/LightGBM-Model/Model.bin")
+   lgbm_update_interval=$(uci_get_config "lgbm_update_interval" || echo 72)
+   smart_collect=$(uci_get_config "smart_collect" || echo 0)
+   smart_collect_size=$(uci_get_config "smart_collect_size" || echo 100)
+   smart_collect_rate=$(uci_get_config "smart_collect_rate" || echo 1)
+   smart_policy_priority=$(uci_get_config "smart_policy_priority" || echo 0)
+   smart_enable_lgbm=$(uci_get_config "smart_enable_lgbm" || echo 0)
+   smart_prefer_asn=$(uci_get_config "smart_prefer_asn" || echo 0)
+   smart_tolerance=$(uci_get_config "smart_tolerance" || echo 0)
+
+   [ -n "$dns_port" ] || dns_port=7874
+   ax6_publish_effective_state
+}
+
+start_service()
+{
+   ax6_plugin_gate start || exit 1
+   /usr/sbin/ax6-guard-event openclash || exit 1
+   ax6_check_stop_token=$(cat ${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token} 2>/dev/null)
+   ax6_apply_lock_release
+   enable=$(uci_get_config "enable")
+   if [ "${AX6_JOB_STOP_EXPECTED+x}" = x ]; then
+      [ "$enable" = 1 ] || exit 1
+      if procd_running openclash >/dev/null; then exit 1; fi
+   fi
+   [ "$enable" != "1" ] && LOG_WARN "OpenClash Now Disabled, Need Start From Luci Page, Exit..." && exit 0
+
+   if procd_running "openclash" >/dev/null; then
+      # rc.common will publish an empty service if this branch returns.
+      # A live main PID alone cannot confirm the last start transaction.
+      ax6_validate_source && /usr/sbin/ax6-guard-v2 oc-current &&
+         ! ax6_stop_token_changed || exit 1
+      LOG_TIP "OpenClash joint startup already confirmed"
+      exit 0
+   fi
+
+   LOG_TIP "OpenClash Start Running..."
+
+   {
+      LOG_OUT "Step 1: Get The Configuration..."
+      # Check instead of restart
+      check_run_quick
+      umask 077
+      ax6_render_dir=$(mktemp -d /tmp/ax6-render.XXXXXXXX) || exit 1
+      ax6_render_owner=${AX6_SUB_OWNER:-}
+      ax6_render_finish() {
+         local rc=$?
+         trap - EXIT
+         case "$ax6_render_owner" in
+            start:*)
+               if [ -e /etc/openclash/config/.ax6-transaction/intent ]; then
+                  /usr/sbin/ax6-guard-v2 oc-unwind "$ax6_render_owner" || rc=1
+               fi ;;
+         esac
+         # Remove payload first. A kill must leave the lock linked until
+         # the last private rendering file is gone.
+         set +f
+         rm -f "$ax6_render_dir"/[!.]* &&
+            rm -f "$ax6_render_dir/.ax6-owner" &&
+            rmdir "$ax6_render_dir" || rc=1
+         exit "$rc"
+      }
+      trap ax6_render_finish EXIT
+      if [ -z "$ax6_render_owner" ]; then
+         ax6_render_owner=$(/usr/sbin/ax6-guard-v2 oc-owner "$$") || exit 1
+      fi
+      export AX6_RENDER_DIR="$ax6_render_dir"
+      ax6_validate_source || {
+         LOG_ERROR "AX6 configuration has uncommitted changes or unsupported legacy overrides"
+         exit 1
+      }
+      local ax6_fresh_state=start ax6_options_before
+      ax6_options_before=$(sha256sum /etc/config/openclash) || exit 1
+      ax6_options_before=${ax6_options_before%% *}
+      [ "${#ax6_options_before}" = 64 ] || exit 1
+      get_config
+      ax6_start_state_rc=$?
+      if [ "$ax6_start_state_rc" -ne 0 ]; then
+         LOG_ERROR "AX6 start aborted: effective state unavailable"
+         # Returning here would let rc.common close an empty service and
+         # launch the watchdog via service_started.
+         exit "$ax6_start_state_rc"
+      fi
+      config_choose
+      # Only a regular, root-owned config under the selected directory.
+      case "$CONFIG_NAME" in ""|.*|*[!A-Za-z0-9_.-]*) exit 1 ;; esac
+      case "$CONFIG_NAME" in *.yaml|*.yml) ;; *) exit 1 ;; esac
+      [ "$RAW_CONFIG_FILE" = "/etc/openclash/config/$CONFIG_NAME" ] &&
+         [ "$CONFIG_FILE" = "/etc/openclash/$CONFIG_NAME" ] &&
+         [ ! -L /etc/openclash/config ] && [ ! -L "$CONFIG_FILE" ] || exit 1
+      # Modified timestamps alone do not prove the active render matches input.
+      QUICK_START=false
+      TMP_CONFIG_FILE="$ax6_render_dir/$CONFIG_NAME"
+      exec 6>>"$ax6_render_dir/.ax6-owner" || exit 1
+      ax6_input_hash=$(/usr/sbin/ax6-guard-v2 oc-enter "$RAW_CONFIG_FILE" "$ax6_render_owner" "$ax6_render_dir") || exit 1
+      # get_config reads multiple options. A committed edit during these
+      # reads must not be certified using the later options digest.
+      case "$ax6_input_hash" in
+         *:"$ax6_options_before"|*:"$ax6_options_before":journal) ;;
+         *) exit 1 ;;
+      esac
+      ax6_launch_raw=$RAW_CONFIG_FILE
+      do_run_mode
+
+      LOG_OUT "Step 2: Check The Components..."
+      do_run_file "$RAW_CONFIG_FILE" || { LOG_ERROR "AX6 unsupported or unsafe core profile"; exit 1; }
+
+      if ! $QUICK_START; then
+         LOG_OUT "Step 3: Modify The Config File..."
+         config_check
+         AX6_AUTH_FILE="$ax6_render_dir/auth" AX6_ROUTER_IP="$lan_ip" /usr/share/openclash/yml_change.sh \
+         "$en_mode" "" "$cn_port" "$proxy_port" "$TMP_CONFIG_FILE" "$ipv6_enable" "$http_port" "$socks_port"\
+         "$log_level" "$proxy_mode" "$en_mode_tun" "$stack_type" "$dns_port" "$mixed_port" "$tproxy_port" "$ipv6_dns"\
+         "$store_fakeip" "$enable_meta_sniffer" "$enable_geoip_dat" "$geodata_loader" "$enable_meta_sniffer_custom"\
+         "$interface_name" "$enable_tcp_concurrent" "$core_type" "$append_default_dns" "$enable_meta_sniffer_pure_ip"\
+         "$find_process_mode" "$fakeip_range" "$ipv6_mode" "$stack_type_v6" "$enable_unified_delay"\
+         "$enable_respect_rules" "$custom_fakeip_filter_mode" "$iptables_compat" "$disable_quic_go_gso" "$cors_allow"\
+         "$geo_custom_url" "$geoip_custom_url" "$geosite_custom_url" "$geoasn_custom_url"\
+         "$lgbm_auto_update" "$lgbm_custom_url" "$lgbm_update_interval" "$smart_collect" "$smart_collect_size"\
+         "$fakeip_range6" "$fake_ip_range6_enable" "$global_ua" || exit 1
+
+         /usr/share/openclash/yml_rules_change.sh \
+         "$enable_custom_clash_rules" "$TMP_CONFIG_FILE"\
+         "$enable_rule_proxy" "$router_self_proxy" "$lan_ip" "$enable_redirect_dns" "$en_mode"\
+         "$auto_smart_switch" "$smart_collect" "$smart_collect_rate" "$smart_policy_priority" "$smart_enable_lgbm" "$smart_prefer_asn" "$smart_tolerance" || exit 1
+
+         # Run only the reviewed local customization on the private rendering.
+         /etc/openclash/custom/openclash_custom_overwrite.sh "$TMP_CONFIG_FILE" || exit 1
+
+         #provider path
+         ruby -ryaml -rYAML -I "/usr/share/openclash" -E UTF-8 -e "
+            begin
+               threads = []
+               Value = YAML.load_file('$TMP_CONFIG_FILE')
+               provider_configs = {'proxy-providers' => 'proxy_provider', 'rule-providers' => 'rule_provider'}
+               provider_configs.each do |provider_type, path_prefix|
+                  if Value.key?(provider_type) && Value[provider_type].is_a?(Hash)
+                     Value[provider_type].each do |name, config|
+                        threads << YAML::Inline.new {
+                           begin
+                              path_val = config['path']
+                              if path_val && !path_val.to_s.match?(%r{^\./#{Regexp.escape(path_prefix)}/})
+                                 config['path'] = File.join('.', path_prefix, File.basename(path_val.to_s))
+                              elsif (path_val.nil? || path_val.to_s == '') && config['type'].to_s == 'http'
+                                 config['path'] = File.join('.', path_prefix, name.to_s)
+                              end
+                           rescue => e
+                              exit! 1
+                           end
+                        }
+                     end
+                  end
+               end
+               threads.each(&:join)
+               YAML.dump(Value, '$TMP_CONFIG_FILE')
+            rescue Exception => e
+               exit! 1
+            end
+         " >/dev/null 2>&1 || exit 1
+      else
+         LOG_OUT "Step 3: Quick Start Mode, Skip Modify The Config File..."
+      fi
+
+      LOG_OUT "Step 4: Start Running The Clash Core..."
+      start_run_core || exit 1
+
+      LOG_OUT "Step 5: Add Cron Rules, Start Daemons..."
+      /usr/sbin/ax6-guard-v2 oc-cron check || exit 1
+
+      LOG_OUT "Step 6: Core Status Checking and Firewall Rules Setting..."
+      # service_started launches the checker only after both procd replies.
+      ax6_start_expected=$AX6_EFFECTIVE_REQUEST
+
+      if [ "$ipv6_enable" -eq 0 ] && [ "$(uci -q get dhcp.lan.dhcpv6)" != "disabled" ] && [ -n "$(uci -q get dhcp.lan.dhcpv6)" ]; then
+         LOG_WARN "Please Note That Network May Abnormal With IPv6's DHCP Server"
+      fi
+
+      # Other render jobs may have their own staging directories.
+   }
+
+   echo "OpenClash startup requested, awaiting core and firewall checks."
+}
+
+stop_service()
+{
+   ax6_plugin_gate stop || exit 1
+   local ax6_revocation_rc=0
+   /usr/sbin/ax6-guard-event openclash || {
+      ax6_revocation_rc=1
+      LOG_ERROR "AX6 revocation failed, continuing stop"
+   }
+   # rc.common continues to procd_kill after stop_service returns; restart
+   # may also proceed to start. Abort this init process on admission failure.
+   local ax6_token=${AX6_STOP_TOKEN_FILE:-/tmp/ax6-openclash-stop.token}
+   local ax6_token_tmp
+   ax6_token_tmp=$(mktemp "$ax6_token.XXXXXX") || exit 1
+   if [ -d "$ax6_token" ] || ! printf '%s %s\n' "$(date +%s)" "$$" > "$ax6_token_tmp" || ! mv -f "$ax6_token_tmp" "$ax6_token"; then
+      rm -f "$ax6_token_tmp"
+      LOG_WARN "AX6 stop_service: cannot publish stop intent"
+      exit 1
+   fi
+   if ! command -v flock >/dev/null 2>&1; then
+      LOG_WARN "AX6 stop_service: missing flock; cleanup deferred"
+      exit 1
+   fi
+   LOG_TIP "OpenClash Stoping..."
+   LOG_OUT "Step 1: Backup The Current Groups State..."
+   # This standalone backup takes its own blocking lock. Do not hold fd 8.
+   /usr/share/openclash/openclash_history_get.sh >/dev/null 2>&1
+   if ! ax6_apply_lock_acquire; then
+      LOG_WARN "AX6 stop_service: apply lock not acquired; cleanup deferred"
+      exit 1
+   fi
+   local ax6_fresh_state=1
+   get_config
+   ax6_stop_state_rc=$?
+   [ "$ax6_revocation_rc" = 0 ] || ax6_stop_state_rc=$ax6_revocation_rc
+   if [ "$ax6_stop_state_rc" -ne 0 ]; then
+      LOG_WARN "AX6 stop: effective state unavailable; completing cleanup"
+   fi
+
+   {
+      # V2 owns only its callback. Never delete rules by comment or
+      # touch third-party route tables, even if UCI has been edited.
+      LOG_OUT "Step 2: Remove OpenClash callback..."
+      if rm -f /var/etc/openclash.include; then
+         :
+      else
+         ax6_remove_rc=$?
+         [ "$ax6_stop_state_rc" -ne 0 ] || ax6_stop_state_rc=$ax6_remove_rc
+         LOG_WARN "AX6 stop: include removal failed; completing cleanup"
+      fi
+
+      LOG_OUT "Step 3: Close The OpenClash Services..."
+      if procd_running ax6-guard-resolver >/dev/null 2>&1; then
+         /etc/init.d/ax6-guard-resolver stop || ax6_stop_state_rc=1
+      fi
+      # No streaming job belongs to this profile. A substring in
+      # another process's command line is never a service identity.
+      # signal instead of procd_kill: deleting the watchdog instance would destroy its
+      # cgroup, which is the context a watchdog driven restart runs in
+      procd_send_signal "openclash-watchdog" "" TERM
+      # remove only the core instance, rc.common's stop() deletes the service itself
+      procd_kill "openclash" "openclash"
+      # A removed procd entry alone does not prove the core has exited.
+      local ax6_poll=0
+      while :; do
+         if ! procd_running "openclash" >/dev/null; then
+            if pidof clash >/dev/null 2>&1; then
+               :
+            elif [ "$?" -eq 1 ]; then
+               break
+            fi
+         fi
+         if [ "$ax6_poll" -ge 10 ]; then
+            [ "$ax6_stop_state_rc" -ne 0 ] || ax6_stop_state_rc=1
+            LOG_WARN "AX6 stop: cannot confirm core exit; completing cleanup"
+            break
+         fi
+         ax6_poll=$((ax6_poll + 1))
+         sleep 1
+      done
+
+      LOG_OUT "Step 5: Delete OpenClash Residue File..."
+      # Success is reported only after the final service close.
+
+      if [ "$enable" != "1" ]; then
+         rm -rf /tmp/openclash_version_history.json \
+                /tmp/openclash_cdn_info.json \
+                /tmp/openclash.change \
+                /tmp/openclash_announcement \
+                /tmp/openclash_tpl_cache
+      fi
+
+      /usr/sbin/ax6-guard-v2 oc-cron remove || ax6_stop_state_rc=1
+      rm -rf /tmp/openclash_jobs
+      # Other render jobs may have their own staging directories.
+   } >/dev/null 2>&1
+
+   # Report the first cleanup error even if the subsequent procd close succeeds.
+   # rc.common's stop() deletes the procd service right after this function and answers
+   # "Command failed: Not found" when nothing is registered, keep an empty definition
+   # so that delete always has a service to remove
+   procd_open_service "$(basename "${basescript:-$initscript}")" "$initscript"
+   (
+      # procd.sh restores the JSON namespace after ubus. Propagate the
+      # transport failure even when json_cleanup itself succeeds.
+      ubus() { command ubus -t 2 "$@" || exit 1; }
+      procd_close_service "set"
+   )
+   ax6_close_rc=$?
+   [ "$ax6_stop_state_rc" -ne 0 ] || ax6_stop_state_rc=$ax6_close_rc
+   if [ "$ax6_stop_state_rc" -eq 0 ]; then
+      command -v LOG_TIP >/dev/null 2>&1 && LOG_TIP "OpenClash Already Stop!"
+      echo "OpenClash Already Stop!"
+   fi
+   return "$ax6_stop_state_rc"
+}
+
+# rc.common calls this after deleting the service and ignores stop_service's
+# return value. Keep the first failure visible without skipping that deletion.
+service_stopped()
+{
+   return "${ax6_stop_state_rc:-0}"
+}
+
+restart()
+{
+   ax6_plugin_gate restart || return 1
+   /usr/sbin/ax6-guard-event openclash || return 1
+   # procd.sh only logs failures acquiring the service lock.
+   flock -n 1000 || return 1
+   ax6_job_stop_matches || return 1
+   if [ "${AX6_JOB_STOP_EXPECTED+x}" = x ]; then
+      [ "$(uci_get_config enable)" = 1 ] || return 1
+   fi
+   echo "OpenClash Restart..."
+   LOG_TIP "OpenClash Restart..."
+   check_run_quick
+   stop_service || return $?
+   start || return $?
+}
+
+# rc.common calls this hook after the "openclash" service definition was sent, the
+# watchdog gets its own service and cgroup so that stop never removes the cgroup of
+# a restart started from the watchdog
+service_started()
+{
+   # rc.common calls this even after a failed service set. A positive
+   # readback for this request is required before launching any child.
+   ax6_core_wait "$ax6_start_expected" "" "" || return 1
+   ax6_worker_tx=$ax6_start_expected
+   (
+      ubus() { command ubus -t 2 "$@" || exit 1; }
+      procd_open_service "openclash-watchdog" "$initscript" || exit 1
+      procd_open_instance "openclash-watchdog" || exit 1
+      procd_set_param limits core="0 0" || exit 1
+      procd_set_param env AX6_WD_TX="$ax6_start_expected" || exit 1
+      procd_set_param command "/usr/share/openclash/openclash_watchdog.sh" || exit 1
+      procd_close_instance || exit 1
+      procd_close_service "set"
+   ) || return 1
+   ax6_watchdog_wait "$ax6_start_expected" || return 1
+   ax6_core_read && [ "$ax6_seen" = "$ax6_start_expected" ] || return 1
+   ax6_stop_token_changed && return 1
+   # Do not wait for a second service or a firewall lock holding the
+   # rc.common lock. A changed stop token or procd generation cancels us.
+   ax6_close_fd_if_open 1000
+   ax6_close_fd_if_open 9
+   /etc/init.d/ax6-guard-resolver start || return 1
+   ax6_stop_token_changed && return 1
+   (
+      ax6_apply_lock_held=0
+      ax6_close_fd_if_open 8
+      check_core_status start
+   ) </dev/null >/dev/null 2>&1 || {
+      LOG_ERROR "AX6 startup failed or superseded"
+      return 1
+   }
+   ax6_job_confirm &&
+      /usr/sbin/ax6-guard-v2 oc-joint "$ax6_start_expected" &&
+      ! ax6_stop_token_changed || return 1
+   /usr/sbin/ax6-guard-v2 oc-cron install || return 1
+   if [ -n "${ax6_launch_raw:-}" ]; then
+      /usr/sbin/ax6-guard-v2 oc-confirm "$ax6_start_expected" "$ax6_launch_raw" "$ax6_input_hash" "$ax6_render_owner" || return 1
+   fi
+   return 0
+
+}
+
+reload_service()
+{
+   # Never publish a start receipt or grant. Check the same service,
+   # read the independent policy and leave any old authorization closed.
+   /usr/sbin/ax6-guard-event fw4 || return 1
+   case "$#:$1" in
+      1:firewall|1:manual) /usr/sbin/ax6-guard-v2 proxy-check ;;
+      *) return 1 ;;
+   esac
+}
+
+boot()
+{
+   delay_start=$(uci_get_config "delay_start" || echo 0)
+   enable=$(uci_get_config "enable")
+   if [ "$delay_start" -gt 0 ] && [ "$enable" == "1" ]; then
+      LOG_OUT "Enable Delay Start, OpenClash Will Start After【$delay_start】Seconds..."
+      sleep "$delay_start"
+   fi
+   restart
+}

@@ -80,42 +80,116 @@ ax6_proxy_throw_overlap()
 
 ax6_cleanup_owned_1887()
 {
-   local ax6_dst
-   ip -6 rule show 2>/dev/null | awk '
+   local ax6_dst ax6_rules ax6_dsts
+   ax6_rules=$(ip -6 rule show 2>/dev/null) || return 1
+   ax6_dsts=$(printf '%s\\n' "$ax6_rules" | awk '
       $1 == "1887:" {
-         ok = 1; dst = "";
+         ok = 1; dst = ""; lo = 0; table = 0; src = 0;
          for (i = 2; i <= NF; i++) {
-            if ($i == "from" && $(i+1) == "all") { i++ }
+            if ($i == "from" && $(i+1) == "all") { src++; i++ }
             else if ($i == "to") { dst = $(i+1); i++ }
-            else if ($i == "iif" && $(i+1) == "lo") { i++ }
-            else if ($i == "lookup" && ($(i+1) == "354" || $(i+1) == "0x162")) { i++ }
+            else if ($i == "iif" && $(i+1) == "lo") { lo++; i++ }
+            else if ($i == "lookup" && ($(i+1) == "354" || $(i+1) == "0x162")) { table++; i++ }
             else { ok = 0; break }
          }
-         if (ok && dst != "") print dst
-      }' | while IFS= read -r ax6_dst; do
-      case "$ax6_dst" in ''|*[!0-9a-fA-F:/]*) continue ;; esac
-      ip -6 rule del iif lo to "$ax6_dst" table "$PROXY_ROUTE_TABLE" pref 1887 2>/dev/null
+         if (ok && NF == 9 && src == 1 && lo == 1 && table == 1 && dst ~ /^[0-9a-fA-F:\\/]+$/) {
+            if (++owned > 16) exit 1
+            print dst
+         }
+      }') || return 1
+   for ax6_dst in $ax6_dsts; do
+      ip -6 rule del iif lo to "$ax6_dst" table "$PROXY_ROUTE_TABLE" pref 1887 2>/dev/null || return 1
    done
+   return 0
+}
+ax6_tun_check_family()
+{
+   local routes rules expected= cidr check_fake=0
+   routes=$(ip "$@" route show table "$PROXY_ROUTE_TABLE" 2>/dev/null) || return 1
+   rules=$(ip "$@" rule show 2>/dev/null) || return 1
+   if [ "$#" = 0 ]; then
+      for cidr in $PROXY_THROW_NETS; do
+         ax6_proxy_throw_overlap "$fakeip_range" "$cidr" && continue
+         expected="$expected $cidr"
+      done
+   else
+      check_fake=$need_fake
+   fi
+   # The table is dedicated to AX6. Reject duplicate selectors, partial
+   # prefixes and a default on another interface, even after a successful add.
+   printf '%s\\n' "$routes" "$rules" | awk -v expected="$expected" -v fake="$check_fake" -v dst="${fakeip_range6:-}" '
+      # Compare all eight words and the prefix length, as fw-check.uc
+      # does. Neither textual compression nor case identifies an address.
+      function ipv6(s,  p, h, a, b, l, r, i, w, out) {
+         if (split(tolower(s), p, "/") > 2 || p[1] ~ /:::/) return ""
+         if (!index(s, "/")) p[2] = 128
+         if (p[2] !~ /^[0-9]+$/ || length(p[2]) > 3 || p[2]+0 < 1 || p[2]+0 > 128) return ""
+         if (split(p[1], h, "::") > 2) return ""
+         l = h[1] == "" ? 0 : split(h[1], a, ":")
+         r = h[2] == "" ? 0 : split(h[2], b, ":")
+         if (index(s, "::") ? l+r >= 8 : l+r != 8) return ""
+         for (i = 1; i <= 8; i++) {
+            w = i <= l ? a[i] : (i > 8-r ? b[i-8+r] : "0")
+            if (length(w) > 4 || w !~ /^[a-f0-9]+$/) return ""
+            out = out substr("0000" w, length(w)+1)
+         }
+         return out "/" (p[2]+0)
+      }
+      BEGIN { if (fake) target = ipv6(dst) }
+      $1 == "default" { defaults++; if ($2 == "dev" && $3 == "utun" && $0 !~ /linkdown|dead/) good++ }
+      $1 == "throw" && $0 !~ /linkdown|dead|via|nexthop/ { throws[$2]++ }
+      $1 == "1887:" && fake {
+         fake_rules++
+         if (NF == 9 && $2 == "from" && $3 == "all" && $4 == "to" && target != "" && ipv6($5) == target &&
+             $6 == "iif" && $7 == "lo" && $8 == "lookup" &&
+             ($9 == "354" || $9 == "0x162")) fake_owned++
+      }
+      $1 ~ /^[0-9]+:$/ {
+         # A priority can be shared by unrelated rules. Count our mark
+         # everywhere, including rules with a partial mask or wrong table.
+         for (i = 2; i < NF; i++) {
+            if ($i != "fwmark") continue
+            n = split(tolower($(i+1)), parts, "/")
+            if (parts[1] !~ /^(0x0*162|354)$/) continue
+            matches++
+            if (n != 1 && (n != 2 || parts[2] !~ /^(0xffffffff|4294967295)$/)) continue
+            if (NF == 7 && $1 == "1888:" && $2 == "from" && $3 == "all" && i == 4 &&
+                $6 == "lookup" && ($7 == "354" || $7 == "0x162")) marked++
+         }
+      }
+      END {
+         if (defaults != 1 || good != 1 || matches != 1 || marked != 1) exit 1
+         if (fake && (fake_rules != 1 || fake_owned != 1)) exit 1
+         n = expected == "" ? 0 : split(expected, nets, " ")
+         for (i = 1; i <= n; i++) if (throws[nets[i]] != 1) exit 1
+      }'
 }
 ax6_reload_reassert_tun_policy()
 {
-   local need4=0 need6=0
+   local need4=0 need6=0 need_fake=0 removed
    [ -n "${en_mode_tun:-}" ] && need4=1
    if [ "${ipv6_enable:-0}" = "1" ]; then
       case "${ipv6_mode:-0}" in 2|3) need6=1 ;; esac
    fi
    [ "$need4" = 1 ] || [ "$need6" = 1 ] || return 0
-   pidof clash >/dev/null 2>&1 || return 0
+   pidof clash >/dev/null 2>&1 || {
+      LOG_WARN "AX6 TUN policy: core stopped during reload"
+      return 1
+   }
    ip link show utun >/dev/null 2>&1 || {
-      LOG_WARN "AX6 TUN policy: utun missing; skip restore"
-      return 0
+      LOG_WARN "AX6 TUN policy: required utun missing"
+      return 1
    }
    if [ "$need4" = 1 ]; then
       ip route replace default dev utun table "$PROXY_ROUTE_TABLE" || {
          LOG_ERROR "AX6 TUN policy: IPv4 route restore failed"
          return 1
       }
-      while ip rule del fwmark "$PROXY_FWMARK" table "$PROXY_ROUTE_TABLE" 2>/dev/null; do :; done
+      removed=0
+      while ip rule del fwmark "$PROXY_FWMARK" table "$PROXY_ROUTE_TABLE" pref 1888 2>/dev/null; do
+         removed=$((removed + 1))
+         [ "$removed" -lt 16 ] || return 1
+      done
       ip rule add fwmark "$PROXY_FWMARK" table "$PROXY_ROUTE_TABLE" pref 1888 || {
          LOG_ERROR "AX6 TUN policy: IPv4 fwmark rule restore failed"
          return 1
@@ -124,14 +198,8 @@ ax6_reload_reassert_tun_policy()
          LOG_ERROR "AX6 TUN policy: IPv4 throw routes restore failed"
          return 1
       }
-      local ax6_throw_dump ax6_cidr ax6_missing_throw=0
-      ax6_throw_dump=$(ip route show table "$PROXY_ROUTE_TABLE" 2>/dev/null)
-      for ax6_cidr in $PROXY_THROW_NETS; do
-         ax6_proxy_throw_overlap "$fakeip_range" "$ax6_cidr" && continue
-         printf '%s\n' "$ax6_throw_dump" | grep -Fq "throw $ax6_cidr" || ax6_missing_throw=1
-      done
-      [ "$ax6_missing_throw" = 0 ] || {
-         LOG_ERROR "AX6 TUN policy: IPv4 throw routes restore incomplete"
+      ax6_tun_check_family || {
+         LOG_ERROR "AX6 TUN policy: IPv4 route or rule restore incomplete"
          return 1
       }
    fi
@@ -140,18 +208,27 @@ ax6_reload_reassert_tun_policy()
          LOG_ERROR "AX6 TUN policy: IPv6 route restore failed"
          return 1
       }
-      while ip -6 rule del fwmark "$PROXY_FWMARK" table "$PROXY_ROUTE_TABLE" 2>/dev/null; do :; done
+      removed=0
+      while ip -6 rule del fwmark "$PROXY_FWMARK" table "$PROXY_ROUTE_TABLE" pref 1888 2>/dev/null; do
+         removed=$((removed + 1))
+         [ "$removed" -lt 16 ] || return 1
+      done
       ip -6 rule add fwmark "$PROXY_FWMARK" table "$PROXY_ROUTE_TABLE" pref 1888 || {
          LOG_ERROR "AX6 TUN policy: IPv6 fwmark rule restore failed"
          return 1
       }
       if [ "$fake_ip_range6_enable" = "1" ] && { [ "$router_self_proxy" = "1" ] || { [ "$enable_redirect_dns" != "2" ] && [ "$en_mode" = "fake-ip" ]; }; }; then
-         ax6_cleanup_owned_1887
+         need_fake=1
+         ax6_cleanup_owned_1887 || return 1
          ip -6 rule add iif lo to "$fakeip_range6" lookup "$PROXY_ROUTE_TABLE" pref 1887 || {
             LOG_ERROR "AX6 TUN policy: fake-ip6 rule restore failed"
             return 1
          }
       fi
+      ax6_tun_check_family -6 || {
+         LOG_ERROR "AX6 TUN policy: IPv6 route or rule restore incomplete"
+         return 1
+      }
    fi
    return 0
 }
@@ -170,17 +247,39 @@ OLD_PROXY_THROW_ADD = '''proxy_throw_route_add()
 '''
 NEW_PROXY_THROW_ADD = '''proxy_throw_route_add()
 {
-   local cidr
+   local cidr failed=0
    for cidr in $PROXY_THROW_NETS; do
       ax6_proxy_throw_overlap "$1" "$cidr" && continue
-      ip route replace throw "$cidr" table "$PROXY_ROUTE_TABLE" 2>/dev/null
+      ip route replace throw "$cidr" table "$PROXY_ROUTE_TABLE" 2>/dev/null || failed=1
    done
+   return "$failed"
 }
 '''
 
 RELOAD_HEADER = "reload_service()\n{\n"
 APPLY_LINE = "      ax6_proxy_apply_firewall || return $?\n"
 CALL_LINE = "      ax6_reload_reassert_tun_policy || return $?\n"
+# Only the two synchronous reloads tear down policy in revert_firewall.
+# Use a function-local flag so check_core_status keeps its own confirmation.
+RELOAD_TRANSACTION = (
+    "      local ax6_defer_stamp=1\n" + APPLY_LINE + CALL_LINE +
+    "      pidof clash >/dev/null 2>&1 || return 1\n"
+    "      ax6_mark_effective_state_applied || return $?\n"
+)
+
+
+# The upstream conditional falls through with status 0 when the core
+# vanishes. Explicitly disabled service is the only intentional no-op.
+RELOAD_BRANCHES = {
+    f'   if pidof clash >/dev/null && [ "$enable" == "1" ] && [ "$1" == "{mode}" ]; then\n':
+    f'   if [ "$1" = "{mode}" ]; then\n'
+    '      [ "$enable" != 0 ] || return 0\n'
+    '      if [ "$enable" != 1 ] || ! pidof clash >/dev/null 2>&1; then\n'
+    '         LOG_WARN "AX6 reload: enabled core unavailable or unknown configuration"\n'
+    '         return 1\n'
+    '      fi\n'
+    for mode in ("firewall", "manual")
+}
 
 
 def die(msg):
@@ -223,8 +322,10 @@ def check(text):
         die("inject-openclash-tun: reload_service apply call count drifted")
     if body.count(CALL_LINE) != 2:
         die("inject-openclash-tun: helper call count in reload_service is not 2")
-    if body.count(APPLY_LINE + CALL_LINE) != 2:
-        die("inject-openclash-tun: helper call must immediately follow each reload apply")
+    if body.count(RELOAD_TRANSACTION) != 2:
+        die("inject-openclash-tun: each deferred stamp must follow successful apply and policy repair")
+    if any(body.count(new) != 1 or old in body for old, new in RELOAD_BRANCHES.items()):
+        die("inject-openclash-tun: missing reload precondition")
     if text.find(BEGIN) >= start:
         die("inject-openclash-tun: helper is not before reload_service")
     return 0
@@ -244,7 +345,11 @@ def apply(text):
     body = text[body_start:end]
     if body.count(APPLY_LINE) != 2:
         die("inject-openclash-tun: reload_service apply anchor count is not 2")
-    new_body = body.replace(APPLY_LINE, APPLY_LINE + CALL_LINE)
+    new_body = body.replace(APPLY_LINE, RELOAD_TRANSACTION)
+    for old, new in RELOAD_BRANCHES.items():
+        if new_body.count(old) != 1:
+            die("inject-openclash-tun: reload precondition anchor drifted")
+        new_body = new_body.replace(old, new)
     new_text = text[:start] + HELPER + text[start:body_start] + new_body + text[end:]
     if new_text.count(OLD_REVERT_1887) != 1:
         die("inject-openclash-tun: revert_firewall 1887 anchor missing/ambiguous")
@@ -264,6 +369,15 @@ def main():
     except OSError as exc:
         sys.stderr.write("cannot read %s: %s\n" % (target, exc))
         return 2
+    if mode == "check" and "# AX6 Guard V2 native ingress" in text:
+        # This profile has no TUN, broad v4/v6 redirects or background
+        # first download. Require the exact reviewed V2 service and checks.
+        import runpy
+        from pathlib import Path
+        gate = Path(__file__).resolve().with_name('verify-ax6-guard-v2.py')
+        runpy.run_path(str(gate))['pinned_init'](text)
+        print('V2 native service verified')
+        return 0
     if mode == "check":
         try:
             check(text)

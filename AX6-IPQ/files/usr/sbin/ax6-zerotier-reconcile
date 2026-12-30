@@ -70,7 +70,20 @@ read_settings() {
 		jsonfilter -qe '@.secondaryPort' 2>/dev/null)"
 	mapping="$(printf '%s\n' "$info" |
 		jsonfilter -qe '@.portMappingEnabled' 2>/dev/null)"
-	valid_port "$primary" && valid_port "$secondary" || return 1
+	valid_port "$primary" || return 1
+	# A missing or unconfirmed secondary port is still an error. With a
+	# single private UDP listener there is no secondary bypass to publish.
+	if [ "$secondary" = 0 ]; then
+		[ "$mapping" = false ] &&
+			[ "$(printf '%s\n' "$info" | jsonfilter -qe '@.allowSecondaryPort' 2>/dev/null)" = false ] &&
+			[ "$(printf '%s\n' "$info" | jsonfilter -qe '@.tertiaryPort' 2>/dev/null)" = 0 ] || return 1
+		if [ "$(uci -q get openclash.config.enable)" = 1 ] &&
+		   [ "$(uci -q get openclash.config.router_self_proxy)" = 1 ]; then
+			return 1
+		fi
+	else
+		valid_port "$secondary" || return 1
+	fi
 
 	tertiary=0
 	case "$mapping" in
@@ -175,11 +188,18 @@ append_service_rules() {
 	tertiary="$4"
 	printf '%s\n' \
 		"udp dport $primary counter accept comment \"!fw4: Accept ZeroTier input $primary (primaryPort)\"" \
-		"udp dport $secondary counter accept comment \"!fw4: Accept ZeroTier input $secondary (secondaryPort)\"" \
-		>> "$file"
-	[ "$tertiary" -gt 0 ] && printf '%s\n' \
-		"udp dport $tertiary counter accept comment \"!fw4: Accept ZeroTier input $tertiary (tertiaryPort)\"" \
-		>> "$file"
+		>> "$file" || return 1
+	if [ "$secondary" != 0 ]; then
+		printf '%s\n' \
+			"udp dport $secondary counter accept comment \"!fw4: Accept ZeroTier input $secondary (secondaryPort)\"" \
+			>> "$file" || return 1
+	fi
+	if [ "$tertiary" != 0 ]; then
+		printf '%s\n' \
+			"udp dport $tertiary counter accept comment \"!fw4: Accept ZeroTier input $tertiary (tertiaryPort)\"" \
+			>> "$file" || return 1
+	fi
+	return 0
 }
 
 zerotier_sections() {
@@ -300,8 +320,9 @@ render_desired_rules() {
 	strip_owned_rules "$SRCNAT_FILE" > "$DESIRED_SRCNAT"
 
 	[ "$enabled" = 1 ] || return 0
-	zerotier_service_input_enabled &&
-		append_service_rules "$DESIRED_INPUT" "$primary" "$secondary" "$tertiary"
+	if zerotier_service_input_enabled; then
+		append_service_rules "$DESIRED_INPUT" "$primary" "$secondary" "$tertiary" || return 1
+	fi
 	append_network_rules "$DESIRED_INPUT" "$DESIRED_FORWARD" "$DESIRED_SRCNAT"
 }
 
@@ -456,7 +477,11 @@ reconcile_once() {
 
 	status=0
 	sync_rules 1 "$primary" "$secondary" "$tertiary" || status=1
-	sync_bypass --sync "$primary" "$secondary" "$tertiary" || status=1
+	if [ "$secondary" = 0 ]; then
+		sync_bypass --cleanup || status=1
+	else
+		sync_bypass --sync "$primary" "$secondary" "$tertiary" || status=1
+	fi
 	[ "$status" -ne 0 ] || write_state "$settings" || status=1
 	cleanup_work_files
 	release_lock

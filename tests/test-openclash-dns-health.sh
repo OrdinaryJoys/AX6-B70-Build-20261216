@@ -5,6 +5,9 @@ ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/openclash-dns-health-test.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 mkdir -p "$TMP/bin"
+# Simulate an available WAN explicitly. A fully isolated guest has no route.
+printf 'Iface\tDestination\tGateway\tFlags\nwan\t00000000\t0100A8C0\t0003\n' > "$TMP/wan"
+export PROC_ROUTE_FILE="$TMP/wan"
 
 cat > "$TMP/bin/uci" <<'EOF'
 #!/bin/sh
@@ -48,8 +51,22 @@ export STATE_FILE="$TMP/state" PROBE_BIN="$TMP/probe"
 export OPENCLASH_INIT="$TMP/openclash-init" RESTART_LOG="$TMP/restarts"
 export STARTUP_GRACE=0 FAILURE_THRESHOLD=3 RESTART_COOLDOWN=300
 
+TARGET="$ROOT/AX6-IPQ/files/usr/sbin/ax6-openclash-dns-health"
+# Project only the event executable into this test's private directory.
+[ "$(grep -Fc '/usr/sbin/ax6-guard-event dns ||' "$TARGET")" = 1 ] || exit 1
+sed 's@/usr/sbin/ax6-guard-event dns@"$MOCK_EVENT" dns@' "$TARGET" > "$TMP/health"
+! grep -Fq /usr/sbin/ax6-guard-event "$TMP/health" || exit 1
+export MOCK_EVENT="$TMP/bin/guard-event" EVENT_LOG="$TMP/events"
+cat > "$MOCK_EVENT" <<'EVENT'
+#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = dns ] || exit 2
+printf '%s\n' "$1" >> "$EVENT_LOG"
+[ "${EVENT_OK:-1}" = 1 ]
+EVENT
+chmod 755 "$MOCK_EVENT" "$TMP/health"
+
 run_health() {
-	PATH="$TMP/bin:$PATH" "$ROOT/AX6-IPQ/files/usr/sbin/ax6-openclash-dns-health" --once
+	PATH="$TMP/bin:$PATH" "$TMP/health" --once
 }
 
 PROBE_OK=1 run_health
@@ -58,7 +75,8 @@ PROBE_OK=1 run_health
 if PROBE_OK=0 run_health; then exit 1; fi
 if PROBE_OK=0 run_health; then exit 1; fi
 [ ! -e "$RESTART_LOG" ]
-PROBE_OK=0 run_health
+if PROBE_OK=0 run_health; then exit 1; fi
+[ "$(wc -l < "$EVENT_LOG" | tr -d ' ')" = 3 ]
 grep -Fqx restart "$RESTART_LOG"
 [ "$(cat "$STATE_FILE")" = '0 1000 0 1000' ]
 
@@ -84,9 +102,9 @@ OC_ENABLED=1 DNSMASQ_SERVER=1.1.1.1 PROBE_OK=0 run_health
 
 # Probe mode exposes the real health result without changing state.
 DNSMASQ_SERVER=127.0.0.1#7874 PROBE_OK=1 \
-	PATH="$TMP/bin:$PATH" "$ROOT/AX6-IPQ/files/usr/sbin/ax6-openclash-dns-health" --probe
+	PATH="$TMP/bin:$PATH" "$TMP/health" --probe
 if DNSMASQ_SERVER=127.0.0.1#7874 PROBE_OK=0 \
-	PATH="$TMP/bin:$PATH" "$ROOT/AX6-IPQ/files/usr/sbin/ax6-openclash-dns-health" --probe; then
+	PATH="$TMP/bin:$PATH" "$TMP/health" --probe; then
 	exit 1
 fi
 

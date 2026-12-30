@@ -87,6 +87,7 @@ case "$*" in
 	*primaryPort*) printf '%s\n' "$input" | sed -n 's/.*"primaryPort":\([0-9][0-9]*\).*/\1/p' ;;
 	*secondaryPort*) printf '%s\n' "$input" | sed -n 's/.*"secondaryPort":\([0-9][0-9]*\).*/\1/p' ;;
 	*tertiaryPort*) printf '%s\n' "$input" | sed -n 's/.*"tertiaryPort":\([0-9][0-9]*\).*/\1/p' ;;
+	*allowSecondaryPort*) printf '%s\n' "${ALLOW_SECONDARY:-true}" ;;
 	*portMappingEnabled*)
 		case "$input" in
 			*'"portMappingEnabled":true'*) printf '%s\n' true ;;
@@ -331,5 +332,20 @@ if grep -Fq 'lock "$LOCK_FILE"' "$ROOT_RECONCILE"; then
 	echo 'reconciler still uses the unbounded lock utility' >&2
 	exit 1
 fi
+
+# A single fixed listening socket requires explicit evidence. Empty,
+# contradictory and transitional observations do not permit a publication.
+export ZT_SECONDARY=0 ZT_TERTIARY=0 ZT_MAPPING=false ALLOW_SECONDARY=true
+before="$(cksum "$TMP/fw/input.nft")"
+if run_reconcile; then exit 1; fi
+if (ALLOW_SECONDARY=false ZT_MAPPING=true run_reconcile); then exit 1; fi
+if (ALLOW_SECONDARY=false ZT_TERTIARY=29993 run_reconcile); then exit 1; fi
+[ "$before" = "$(cksum "$TMP/fw/input.nft")" ]
+ALLOW_SECONDARY=false run_reconcile
+grep -Fq 'udp dport 9993 counter accept' "$TMP/fw/input.nft"
+if grep -Eq 'dport 0 |secondaryPort|tertiaryPort' "$TMP/fw/input.nft"; then exit 1; fi
+[ "$(tail -1 "$BYPASS_LOG")" = '--cleanup' ]
+[ "$(cat "$TMP/state")" = '9993 0 0' ]
+echo 'test-zerotier-single-port PASS'
 
 echo 'test-zerotier-reconcile: PASS'

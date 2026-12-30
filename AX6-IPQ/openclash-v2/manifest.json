@@ -1,0 +1,92 @@
+{
+  "luasrc/controller/openclash.lua": [
+    "012a3c2b24bdfd2a063bc92341fe721dbc16ef72f0d0427ded379d5daab21219",
+    "a7163e000a25d7b3fe00ddcd9b57ac981bf0b147177c3668f0a0e24054d47c98",
+    420
+  ],
+  "luasrc/model/cbi/openclash/config-subscribe.lua": [
+    "20e319ff21df0d4d62d6b33a17f0d5ca3d64a08ff0e15275398eda8c89aa2c15",
+    "beb9394d0df61e8902c9aaf0a6026b32bde95f9c4cc0ba7f0985c3f189238419",
+    420
+  ],
+  "luasrc/model/cbi/openclash/config.lua": [
+    "0bcc20431e7a50dfa4c7a1a9eb3381690a212a57b55432c89aff03fadc888be2",
+    "e05f2de852d425c9dbd8cfab2551dc73dffcf4ecebeb2cc65bb2a7db8391fe19",
+    420
+  ],
+  "luasrc/model/cbi/openclash/other-file-edit.lua": [
+    "faf1cd85b7138c454f2e4e29feafddfb77360712ebdc22dc7928d40a4300e5e5",
+    "9e4be58785602db88c7686d5da749054828258292c4b9846ab1fda6405158769",
+    420
+  ],
+  "luasrc/openclash.lua": [
+    "4eaf68ee3c2177ae221054cf993d9d8bb9904057eb3c5f7fb331b0e7171e8428",
+    "155e8cc4e488b77c1c05de58d14801d5abe71ec9698c28bb04b9ded9cd450930",
+    420
+  ],
+  "luasrc/view/openclash/upload.htm": [
+    "ac99af8eabc6e373646fa868a0cd1a3091795bfd7f5315b89346e94e30f96a81",
+    "7ba8ab8726e4a55407c8170c217a867a2c80d8857416bf5707655cc8d36dcc4b",
+    420
+  ],
+  "root/etc/config/openclash": [
+    "e615c5e056c803ce0721b158441d51425832bd9ca78da1037f07ca77cf7fd8cc",
+    "67a4915940095aaff7781aafb35c70e7e70b3b920a75a98e5517c2bdf3eb91d3",
+    420
+  ],
+  "root/etc/init.d/openclash": [
+    "cd08b5f7fcdbf599b7d815e3895cc78627a7461e5611a3f9817984f88d829219",
+    "d74e07a8dc0a8d1f951336f554349cf6de83bbea2aecbd8e77ce57b20e3c6cdf",
+    493
+  ],
+  "root/usr/share/openclash/YAML.rb": [
+    "1249abf411e1df9e8fe542fb3584f34a27e6e3a587942e5d9f759a32b1bd8261",
+    "b77a706e8d18dbda553a28a3322ac6b73fcdbd65bcd85b13fc284cf8dc8b4fa8",
+    493
+  ],
+  "root/usr/share/openclash/ax6-stage.rb": [
+    null,
+    "3303bcc381cc407771aaba57911edf27502dbe9071fb0d1743da2e9088e55248",
+    493
+  ],
+  "root/usr/share/openclash/openclash.sh": [
+    "cebd39db98b9a63191cf059bc7f3e0cbc95b450b4a42094e312b207b5a4816b9",
+    "39122eca90895ab5bc93a14e5a54d99505bc740d1a25a79056f9327e408a3f11",
+    493
+  ],
+  "root/usr/share/openclash/openclash_core.sh": [
+    "de042968ee3bc2c86fe11cec1b6052d8e1265f1b15d83f1f67e98c408100b1ed",
+    "016236d9404f1b3e0bc1f357b874d4d0db645417d86c8beb852f1b07f4c4d839",
+    493
+  ],
+  "root/usr/share/openclash/openclash_debug.sh": [
+    "fe29245f9cc37ea5073981fdb40efafa3dba2c271e19314b5c638f80e8699449",
+    "077dfcfc03e07056d2a72b93426850c6e263f2e63d05168c9c48b28e21634ac5",
+    493
+  ],
+  "root/usr/share/openclash/openclash_history_get.sh": [
+    "d7cc0642ca11dcc735c6b167cf4c1113b9e662bb84a863d621e0210fd856d31a",
+    "b663fbbe9a375004387ac74052d08d54ebb2568f5d82b909a18798c61ea01cc5",
+    493
+  ],
+  "root/usr/share/openclash/openclash_ps.sh": [
+    "6320a4c0da4cd2a07fa1a6f2cdee45c155b019e81ffd845eb9c33e4e9302b50f",
+    "ef7567d5f8d91dc632b0a10754e0403c0c6a145e7af09d3f736eec0f205e631b",
+    493
+  ],
+  "root/usr/share/openclash/openclash_watchdog.sh": [
+    "6849c92c6c8251addb5eea09a82aab24dcec674b6af26adbf48b1a8064b60be1",
+    "868605b7029dc78079a696488f3b44f1eda4a96e558dbbc83d171ba5f0bad1c2",
+    493
+  ],
+  "root/usr/share/openclash/yml_change.sh": [
+    "963fed9a0b571513c8eb8da1fb38f394d1b19438957e5daede851709cd38c18d",
+    "976963c6e48663cfa933e7c96ebda785a61b40bcda9857f84102647e4b2f278c",
+    493
+  ],
+  "root/usr/share/openclash/yml_rules_change.sh": [
+    "8f6db5260934e980f3b244fee79e5e871e7dcc2bd839a4d1651b206cc63bd6b9",
+    "d97071304c73b1941b985664dabb603d4aa20fb0c827be6fa6f92871de4ae997",
+    493
+  ]
+}

@@ -465,7 +465,24 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
 ''')
         (self.bin / 'ucode').write_text('#!/bin/sh\nexec ' + shlex.join(UCODE) + ' "$@"\n')
         (self.bin / 'ucode').chmod(0o755)
-        markers = ['# AX6 proxy ingress scope v1 begin', 'ax6_proxy_apply_firewall() { :; }', '# AX6 DNS ingress scope v1 begin', '# AX6 R-11 v2', '# ax6-openclash-zerotier-bypass', '# avoid copying the immutable ROM core', 'ax6_reload_reassert_tun_policy', '# "${AX6_FW_HEALTH_BIN:-/usr/sbin/ax6-openclash-fw-health}" --probe']
+        markers = ['# AX6 proxy ingress scope v1 begin', 'ax6_proxy_apply_firewall() { :; }', '# AX6 DNS ingress scope v1 begin', '# AX6 R-11 v2', '# ax6-openclash-zerotier-bypass', 'ax6_reload_reassert_tun_policy', '# "${AX6_FW_HEALTH_BIN:-/usr/sbin/ax6-openclash-fw-health}" --probe']
+        markers.append("""ax6_define_core()
+{
+   procd_set_param command /usr/libexec/ax6-guard-exec proxy /etc/openclash/core/clash_meta -d /tmp/ax6-openclash/runtime -f /tmp/ax6-openclash/config.yaml || return 1
+   procd_set_param user ax6proxy || return 1
+   procd_set_param group ax6proxy || return 1
+   procd_set_param no_new_privs 1 || return 1
+}""")
+        code = WATCH.read_text()
+        self.assertEqual(code.count('/usr/sbin/ax6-guard-event'), 1)
+        self.assertIn('/usr/sbin/ax6-guard-event fw4 || exit 2', code)
+        self.write('watch', code.replace('/usr/sbin/ax6-guard-event', '"$MOCK_ROOT/bin/event"'))
+        self.script('event', """import os,pathlib,sys
+p = pathlib.Path(os.environ['MOCK_ROOT'])
+if sys.argv[1:] != ['fw4']: sys.exit(2)
+with (p/'events').open('a') as f: f.write('fw4\\n')
+sys.exit((p/'event-fail').exists())
+""")
         self.write('init', '#!/bin/sh\n' + '\n'.join(markers) + '\nf() {\n' + '      ax6_proxy_apply_firewall || return $?\n' * 4 + '}\n' + '''printf '%s\\n' "$*" >> "$MOCK_ROOT/reloads"
 [ ! -f "$MOCK_ROOT/reload-fail" ] || exit 1
 [ ! -f "$MOCK_ROOT/repaired" ] || cp "$MOCK_ROOT/repaired" "$MOCK_ROOT/snapshot"
@@ -498,7 +515,7 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
         path.chmod(0o755)
 
     def run_watch(self, status=0, probe=False):
-        result = subprocess.run([*SHELL, str(WATCH), *(['--probe'] if probe else [])], env=self.env, text=True, capture_output=True, timeout=10)
+        result = subprocess.run([*SHELL, str(self.root / 'watch'), *(['--probe'] if probe else [])], env=self.env, text=True, capture_output=True, timeout=10)
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         return result
 
@@ -616,11 +633,51 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
         self.no_reload()
         self.assertFalse((self.root / 'state').exists())
 
+    def test_guard_rejection_prevents_reload(self):
+        self.broken()
+        self.write('event-fail', '')
+        self.run_watch(2)
+        self.assertEqual((self.root / 'events').read_text(), 'fw4\n')
+        self.no_reload()
+
+    def test_privileged_or_duplicate_core_rejected(self):
+        init = (self.root / 'init').read_text()
+        for replacement in ('user root', 'user ax6proxy || return 1\n   procd_append_param user root'):
+            self.write('init', init.replace('user ax6proxy', replacement))
+            self.run_watch(2, probe=True)
+            self.no_reload()
+
     def test_actual_composed_init_contract_when_supplied(self):
         if not os.environ.get('AX6_TEST_INIT'):
             self.skipTest('actual init supplied in the separate upstream-composition CI step')
-        self.write('init', Path(os.environ['AX6_TEST_INIT']).read_text())
-        self.run_watch(probe=True)
+        init = Path(os.environ['AX6_TEST_INIT']).read_text()
+        self.write('init', init)
+        if '# AX6 Guard V2 native ingress' in init:
+            # Only the test copy dispatches to the synthetic policy check.
+            code = (self.root / 'watch').read_text()
+            self.assertEqual(code.count('/usr/sbin/ax6-guard-v2 proxy-check && return 0'), 1)
+            self.write('watch', code.replace('/usr/sbin/ax6-guard-v2 proxy-check && return 0',
+                                             '"$MOCK_ROOT/bin/verify" proxy-check && return 0'))
+            self.script('verify', '''import os,pathlib,sys
+p = pathlib.Path(os.environ['MOCK_ROOT'])
+if sys.argv[1:] != ['proxy-check']: sys.exit(2)
+with (p/'verified').open('a') as f: f.write('1')
+sys.exit((p/'guard-fail').exists())
+''')
+            self.run_watch(status=2, probe=True)
+            settings = json.loads((self.root / 'settings').read_text())
+            for mode in ('proxy', 'redirect'):
+                settings['ax6_guard_mode'] = mode
+                self.write('settings', json.dumps(settings))
+                self.run_watch(probe=True)
+                self.write('guard-fail', '1')
+                self.run_watch(status=2, probe=True)
+                (self.root / 'guard-fail').unlink()
+            self.write('init', init.replace('group ax6proxy', 'group root'))
+            self.run_watch(status=2, probe=True)
+            self.assertEqual((self.root / 'verified').read_text(), '1111')
+        else:
+            self.run_watch(probe=True)
         self.no_reload()
 
     def test_disabled_or_core_stopped(self):
@@ -735,6 +792,32 @@ sys.exit(int((pathlib.Path(os.environ['MOCK_ROOT'])/'lock-busy').exists()))
         p.write_text(p.read_text().replace('applied=gen-old', 'applied=gen-a'))
         self.run_watch(probe=True)      # applied catches up -> normal PASS
         self.no_reload()
+
+    def test_only_owner_probes_pending_fw4_state(self):
+        self.write_state()
+        p = self.root/'effective.state'
+        p.write_text(p.read_text() + 'generation=gen-a\napplied=\npublished_at=999\nrequest_id=own\nowner=reload\n')
+        self.run_watch(2, probe=True)
+        self.env['AX6_FW_PROBE_REQUEST'] = 'other'
+        self.run_watch(2, probe=True)
+        self.env['AX6_FW_PROBE_REQUEST'] = 'own'
+        self.run_watch(0, probe=True)
+        self.broken()
+        self.run_watch(1, probe=True)
+        self.run_watch(2)
+        p.write_text(p.read_text().replace('owner=reload', 'owner=start'))
+        self.run_watch(2, probe=True)
+        self.assertFalse((self.root/'reloads').exists())
+
+    def test_zero_uptime_and_damaged_pending_clock(self):
+        self.write_state()
+        p = self.root/'effective.state'
+        orig = p.read_text()
+        for now, pub in [('119','0'), ('10','11'), ('200','01'), ('x','5'), ('100','bad'), ('300','')]:
+            self.write('uptime', now + '.00 0.00\n')
+            p.write_text(orig + f'generation=gen-a\napplied=\npublished_at={pub}\n')
+            self.run_watch(2, probe=True)
+            self.no_reload()
 
     def test_state_generation_pending_expires(self):
         args, data = fixture()

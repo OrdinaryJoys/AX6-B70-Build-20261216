@@ -58,11 +58,15 @@ class Contract(unittest.TestCase):
             probe.write_text('#!/bin/sh\n[ "$1" = --probe ] || exit 99\nexit "$PROBE_STATUS"\n')
             probe.chmod(0o755)
             for status in (0, 1, 2, 3, 127):
-                result = subprocess.run(SHELL + ['-c', proxy.R11_NEW + 'echo skip\nelse\necho restore\nfi'],
+                code = ('LOG_WARN() { :; }; pidof() { return 0; }; '
+                        'ax6_apply_lock_acquire() { return 0; }; ax6_fw4_budget_ok() { return 0; }; '
+                        'ax6_mark_effective_state_applied() { echo confirmed; }; '
+                        'attempt() {\n' + proxy.R11_NEW + 'echo skip\nelse\necho restore\nfi\n}\nattempt')
+                result = subprocess.run(SHELL + ['-c', code],
                                         env={**os.environ, 'AX6_FW_HEALTH_BIN': str(probe), 'PROBE_STATUS': str(status)},
                                         text=True, capture_output=True, timeout=10)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout.strip(), 'skip' if status == 0 else 'restore')
+                self.assertEqual(result.returncode, status if status > 1 else 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), {0:'confirmed\nskip', 1:'restore'}.get(status, ''))
 
     def test_actual_or_fixture_idempotent(self):
         original = ACTUAL or fixture()
@@ -273,7 +277,7 @@ esac
         self.entries = '\n'.join(line for line in text.splitlines() if proxy.SCOPED.fullmatch(line))
 
     def run_code(self, code, **env):
-        return subprocess.run(SHELL + ['-c', self.helpers + '\nLOG_WARN() { :; }; LOG_ERROR() { :; };\n' + code],
+        return subprocess.run(SHELL + ['-c', self.helpers + '\nLOG_WARN() { :; }; LOG_ERROR() { :; }; ax6_mark_effective_state_applied() { return 0; };\n' + code],
                               env={**self.env, **env}, capture_output=True, text=True, timeout=10)
 
     def generate(self, **env):
@@ -318,6 +322,14 @@ esac
     def test_add_failure_preserved(self):
         self.assertNotEqual(self.generate(ADD_FAIL='7').returncode, 0)
         self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+
+    def test_stamp_failure_on_composed_init(self):
+        if not ACTUAL:
+            self.skipTest('requires the assembled init')
+        result = self.run_code('set_firewall() { return 0; }; '
+                               'ax6_mark_effective_state_applied() { return 23; }; '
+                               'ax6_proxy_apply_firewall')
+        self.assertEqual(result.returncode, 23, result.stderr)
 
     def test_firewall_caller_does_not_mask_failure(self):
         # Execute all four real guarded call statements. This is a bounded

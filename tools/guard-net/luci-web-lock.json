@@ -1,0 +1,57 @@
+{
+  "luasrc/view/openclash/config_upload.htm": [
+    "4579a16b9ba399fb0e6afd4c1a07ba8d0e66f8497d6160938efe4e64b56b9fa6",
+    "da954ebc8b7d165f2609fe4bf3da6f1985e2c86428afc5760fdc5ac76ebd810a",
+    "f058d23c7d413dc2890e2d58ed4d47086b3161f56050803cb763f53e27a3caa4"
+  ],
+  "luasrc/view/openclash/generate_age.htm": [
+    "ac8ab7ba9a819a459a73793147b06a863cfef8116bbff693d555c923be352624",
+    "6cb27afb537398ba1ae063afb6816fd7e121233e725a5d6740a4efdc0b4c454b",
+    "6cb27afb537398ba1ae063afb6816fd7e121233e725a5d6740a4efdc0b4c454b"
+  ],
+  "luasrc/view/openclash/input_file_name.htm": [
+    "84082d86a0089147e32e2ea16b2bdc95c300209e93c791cdca2e8321f388384e",
+    "de63b29f00a138d2d98d83267f17bb8935533af3b4c7676a308898f9085c55d4",
+    "de63b29f00a138d2d98d83267f17bb8935533af3b4c7676a308898f9085c55d4"
+  ],
+  "luasrc/view/openclash/input_rename.htm": [
+    "1f288a4159f277fea6444424673929a51e1344ce25074639632908b5fa32f6bd",
+    "457018ab75b4a532fd5dd6ce41acbbe34b1c1428035f869465f00057a49acf08",
+    "457018ab75b4a532fd5dd6ce41acbbe34b1c1428035f869465f00057a49acf08"
+  ],
+  "luasrc/view/openclash/oix_login.htm": [
+    "9737ae37ea228e3e70ea7aa0bb4c5dc93285506a4f149e5beac0a7e85eea48bd",
+    "38726733ce39394617815b4bd9cbb77c18ef33812525a5ad9b1a1fd89659a6e5",
+    "38726733ce39394617815b4bd9cbb77c18ef33812525a5ad9b1a1fd89659a6e5"
+  ],
+  "luasrc/view/openclash/status.htm": [
+    "4b2808f73bf3b320e0e4770b0ae29efd8c3207ee6698c64dcdccf31ac3a956c8",
+    "9de2ab2faf78681d8712b2a120488198ace0234e788a1c7c1eb092830205ec81",
+    "ee4154088a68358dfdd310519b2ce6d733285bd66841196e65765fe81fbba2da"
+  ],
+  "luasrc/view/openclash/sub_info_show.htm": [
+    "21b96af48e0444ed1adb6943ab271d60343992e18c01b329279c4991b5c4ea69",
+    "07e54af54dd0cb47fd7e76aeb3481732955b36a221a41111715125d1017af658",
+    "2a9f0ef12ef6209ac8f03071a2bbe51a3c4a10c9f6279001c2cd274d3815174b"
+  ],
+  "luasrc/view/openclash/update_config.htm": [
+    "00222ab00a788ec94494a77700d7c2fe45acfe42b2699688a0e2bf1c9cc0fa76",
+    "413c4fd331e062dfa57459d4815f42a486c05e947b69c912c66fc28e9616dd6b",
+    "413c4fd331e062dfa57459d4815f42a486c05e947b69c912c66fc28e9616dd6b"
+  ],
+  "root/www/luci-static/resources/openclash/js/config_edit.js": [
+    "4644ec75e3da4dc465a2d5fc94a696b186063ce5370e1057a30d90d5d0172570",
+    "95695ae430b3ed19f7b288fecd2a59aea05339d78db9e8562ffceb1f9b41283a",
+    "95695ae430b3ed19f7b288fecd2a59aea05339d78db9e8562ffceb1f9b41283a"
+  ],
+  "root/www/luci-static/resources/openclash/js/config_upload.js": [
+    "58b49f3985ee42e20371be78cc87f2c38606d292f4ca0a78f7d3b9bd94553682",
+    "c579cea4b1300f1a9b1439da143fc2bbf4de012ed3deba3395e6934b0573bf4f",
+    "c579cea4b1300f1a9b1439da143fc2bbf4de012ed3deba3395e6934b0573bf4f"
+  ],
+  "root/www/luci-static/resources/openclash/js/status.js": [
+    "682fe2017fb7d8e1a7a3be3d588a21ceffe11599d7cdc704703e76f8f1dc12ff",
+    "2e8dba756dfe5774ed6b8ef44407a5b8ae35d421c8c21619c4515e7c21511e9f",
+    "2e8dba756dfe5774ed6b8ef44407a5b8ae35d421c8c21619c4515e7c21511e9f"
+  ]
+}
