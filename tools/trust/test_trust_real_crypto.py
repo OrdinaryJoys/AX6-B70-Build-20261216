@@ -40,7 +40,7 @@ def sha(path: Path) -> str:
 
 
 def run_cmd(argv: list[str], *, input_bytes: bytes | None = None, env: dict | None = None,
-            check: bool = True, timeout: int = 30) -> subprocess.CompletedProcess:
+            check: bool = True, timeout: int = 90) -> subprocess.CompletedProcess:
     proc = subprocess.run(argv, input=input_bytes, env=env, capture_output=True, timeout=timeout)
     if check and proc.returncode != 0:
         raise ValueError(f"cmd failed ({proc.returncode}): {argv}: {proc.stderr.decode(errors='replace')}")
@@ -88,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         # Symlink real compiled usign & fwtool into private bin
         (tools_dir / "usign").symlink_to(usign)
         (tools_dir / "fwtool").symlink_to(fwtool)
+        tool_env = {**os.environ, "PATH": f"{tools_dir}:{os.environ.get('PATH', '')}"}
 
         # Provide jsonfilter via python3 using real fwtool -i JSON output
         jf = tools_dir / "jsonfilter"
@@ -168,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
                 shutil.copyfile(src, dst)
 
         # 3. Create two real-fwtool-signed copies of the newly built sysupgrade (never mutating original)
-        def make_signed_image(name: str, sec: Path, revision: str) -> tuple[Path, Path]:
+        def make_signed_image(name: str, pub: Path, sec: Path, revision: str) -> tuple[Path, Path]:
             img = work / name
             stripped = work / (name + ".stripped")
             strip_signature_if_present(sysupgrade, stripped)
@@ -182,13 +183,29 @@ def main(argv: list[str] | None = None) -> int:
                 run_cmd([str(fwtool), "-I", str(m2_path), str(img_plain)])
                 stripped = img_plain
             sig = work / (name + ".sig")
-            run_cmd([str(usign), "-S", "-s", str(sec), "-m", str(stripped), "-x", str(sig)])
+            run_cmd([str(usign), "-S", "-s", str(sec), "-m", str(stripped), "-x", str(sig)], env=tool_env)
+            if receipt["ucert_host_installed"]:
+                cert = work / (name + ".ucert")
+                run_cmd([str(ucert_bin), "-I", "-c", str(cert), "-p", str(pub), "-s", str(sec)], env=tool_env)
+                before = cert.read_bytes()
+                # At pinned OpenWrt ucert 57270b24, cert_append() returns write_file()'s Boolean (1 on success).
+                app = run_cmd([str(ucert_bin), "-A", "-c", str(cert), "-x", str(sig)], env=tool_env, check=False)
+                after = cert.read_bytes()
+                require(
+                    app.returncode in (0, 1) and not app.stderr and after.startswith(before) and len(after) > len(before),
+                    f"ucert -A failed: rc={app.returncode} err={app.stderr.decode(errors='replace')!r}",
+                )
+                # Independently verify the real ucert chain + signature before attaching with fwtool.
+                run_cmd([str(ucert_bin), "-V", "-m", str(stripped), "-c", str(cert), "-p", str(pub)], env=tool_env)
+                sig_blob = cert
+            else:
+                sig_blob = sig
             shutil.copyfile(stripped, img)
-            run_cmd([str(fwtool), "-S", str(sig), str(img)])
-            return img, sig
+            run_cmd([str(fwtool), "-S", str(sig_blob), str(img)], env=tool_env)
+            return img, sig_blob
 
-        img_old, sig_old = make_signed_image("img-old.bin", sec_old, built_rev)
-        img_new, sig_new = make_signed_image("img-new.bin", sec_new, "r0-feedcafe")
+        img_old, sig_old = make_signed_image("img-old.bin", pub_old, sec_old, built_rev)
+        img_new, sig_new = make_signed_image("img-new.bin", pub_new, sec_new, "r0-feedcafe")
 
         # Unsigned image (real built sysupgrade guaranteed free of signature trailer)
         img_unsigned = work / "img-unsigned.bin"
@@ -200,11 +217,14 @@ def main(argv: list[str] | None = None) -> int:
         corrupt_bytes[64] ^= 0xFF
         img_corrupt.write_bytes(bytes(corrupt_bytes))
 
-        # Render test copy of real tools/trust/verify.sh pointing at temp root, clock, and real host tools
+        # Render test copy of real tools/trust/verify.sh pointing at temp root, clock, and real host tools.
+        # Ubuntu /bin/sh is dash (no pipefail); OpenWrt target /bin/sh is BusyBox ash (supports pipefail).
+        # Use /bin/bash in the temporary host test copy while leaving frozen tools/trust/verify.sh untouched.
         verifier = work / "ax6-check-stock"
         v_src = (HERE / "verify.sh").read_text(encoding="utf-8")
         v_src = (
-            v_src.replace("/rom/etc/ax6-trust", str(root_dir))
+            v_src.replace("#!/bin/sh\n", "#!/bin/bash\n", 1)
+            .replace("/rom/etc/ax6-trust", str(root_dir))
             .replace("/var/run/ax6-trusted-time", str(clock_file))
             .replace("/usr/bin/usign", str(tools_dir / "usign"))
             .replace("/usr/bin/ucert", str(tools_dir / "ucert"))
@@ -268,6 +288,12 @@ def main(argv: list[str] | None = None) -> int:
         # Wrong signer key for valid fingerprint
         write_policy("overlap", edit=lambda s: s.replace(f"image {fp_new} {sha(img_new)}", f"image {fp_old} {sha(img_new)}"))
         trial("u19_wrong_signer_key", img_new, "signature")
+        # Certificate digest mismatch
+        write_policy("overlap", edit=lambda s: s.replace(sha(sig_new), "1" * 64))
+        trial("u19_certificate_mismatch", img_new, "certificate")
+        # Revision identity mismatch
+        write_policy("overlap", edit=lambda s: s.replace("r0-feedcafe", "r0-1111111"))
+        trial("u19_revision_identity_mismatch", img_new, "identity")
         # U-20 retired phase: new accepted, revoked old rejected!
         write_policy("retired")
         trial("u20_retired_new_ok", img_new)

@@ -395,6 +395,162 @@ int main(int argc, char **argv) {
             (fs / "etc/zerotier/authtoken.secret").chmod(0o600)
             self.assertEqual(check("secrets").returncode, 0)
 
+    def test_real_crypto_harness_end_to_end(self):
+        script = HERE / "test_trust_real_crypto.py"
+        src = script.read_text(encoding="utf-8")
+        self.assertIn('replace("#!/bin/sh\\n", "#!/bin/bash\\n", 1)', src)
+        self.assertIn("ucert_host_installed", src)
+        self.assertIn('"-A"', src)
+        self.assertIn('"-V"', src)
+
+        # Verify bash syntax of the host-rendered verify.sh copy on both macOS and Linux
+        with tempfile.TemporaryDirectory(dir=HERE) as tmp:
+            t = Path(tmp).resolve()
+            rendered = t / "ax6-check-stock"
+            rendered.write_text(
+                (HERE / "verify.sh").read_text(encoding="utf-8").replace("#!/bin/sh\n", "#!/bin/bash\n", 1),
+                encoding="utf-8",
+            )
+            chk = subprocess.run(["/bin/bash", "-n", str(rendered)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(chk.returncode, 0, chk.stderr)
+
+            # On Linux (Ubuntu CI), execute test_trust_real_crypto.main() end-to-end with
+            # protocol-accurate usign/ucert(57270b24 rc=1)/fwtool shims so all 20 verify.sh
+            # cases, bind.py, and guard/policy.py are exercised under real Ubuntu bash/mawk.
+            if not (Path("/proc/uptime").is_file() and Path("/proc/sys/kernel/random/boot_id").is_file()):
+                return
+
+            hbin = t / "host-bin"
+            hbin.mkdir()
+            (hbin / "usign").write_text(
+                "#!/usr/bin/env python3\n"
+                "import base64, hashlib, hmac, os, sys\n"
+                "args = sys.argv[1:]\n"
+                "def opt(k):\n"
+                "    return args[args.index(k)+1] if k in args else None\n"
+                "if '-G' in args:\n"
+                "    raw = b'Ed' + os.urandom(40)\n"
+                "    fp = hashlib.sha256(raw).hexdigest()[:16]\n"
+                "    body = base64.b64encode(raw).decode('ascii')\n"
+                "    open(opt('-p'), 'w').write(f'untrusted comment: public key {fp}\\n{body}\\n')\n"
+                "    open(opt('-s'), 'w').write(f'untrusted comment: secret key {fp}\\n{body}\\n')\n"
+                "elif '-F' in args:\n"
+                "    p = opt('-p') or opt('-s')\n"
+                "    raw = base64.b64decode(open(p).read().splitlines()[1].strip())\n"
+                "    print(hashlib.sha256(raw).hexdigest()[:16])\n"
+                "elif '-S' in args:\n"
+                "    sec = open(opt('-s')).read().splitlines()[1].strip().encode()\n"
+                "    m = opt('-m')\n"
+                "    data = sys.stdin.buffer.read() if m == '-' else open(m, 'rb').read()\n"
+                "    mac = hmac.new(sec, data, hashlib.sha256).hexdigest()\n"
+                "    open(opt('-x'), 'w').write(f'SIG {mac}\\n')\n"
+                "elif '-V' in args:\n"
+                "    pub = open(opt('-p')).read().splitlines()[1].strip().encode()\n"
+                "    m = opt('-m')\n"
+                "    data = sys.stdin.buffer.read() if m == '-' else open(m, 'rb').read()\n"
+                "    got = open(opt('-x')).read().strip()\n"
+                "    exp = 'SIG ' + hmac.new(pub, data, hashlib.sha256).hexdigest()\n"
+                "    sys.exit(0 if got == exp else 1)\n",
+                encoding="utf-8",
+            )
+            (hbin / "usign").chmod(0o755)
+            (hbin / "ucert").write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, subprocess, sys\n"
+                "args = sys.argv[1:]\n"
+                "def opt(k):\n"
+                "    return args[args.index(k)+1] if k in args else None\n"
+                "if '-I' in args:\n"
+                "    pub = open(opt('-p')).read().splitlines()[1].strip()\n"
+                "    sec = open(opt('-s')).read().splitlines()[1].strip()\n"
+                "    assert pub == sec\n"
+                "    open(opt('-c'), 'w').write(json.dumps({'pub': pub}) + '\\n')\n"
+                "elif '-A' in args:\n"
+                "    sig = open(opt('-x')).read().strip()\n"
+                "    with open(opt('-c'), 'a') as f:\n"
+                "        f.write(sig + '\\n')\n"
+                "    sys.exit(1)\n"  # Mirror OpenWrt ucert 57270b24 cert_append() rc=1 behavior!
+                "elif '-V' in args:\n"
+                "    lines = open(opt('-c')).read().splitlines()\n"
+                "    if len(lines) != 2: sys.exit(1)\n"
+                "    cert_pub = json.loads(lines[0])['pub']\n"
+                "    want_pub = open(opt('-p')).read().splitlines()[1].strip()\n"
+                "    if cert_pub != want_pub: sys.exit(1)\n"
+                "    m = opt('-m')\n"
+                "    data = sys.stdin.buffer.read() if m == '-' else open(m, 'rb').read()\n"
+                "    sig_file = opt('-c') + '.tmpsig'\n"
+                "    open(sig_file, 'w').write(lines[1] + '\\n')\n"
+                "    r = subprocess.run(['usign', '-V', '-p', opt('-p'), '-m', '-', '-x', sig_file], input=data)\n"
+                "    sys.exit(r.returncode)\n",
+                encoding="utf-8",
+            )
+            (hbin / "ucert").chmod(0o755)
+            (hbin / "fwtool").write_text(
+                "#!/usr/bin/env python3\n"
+                "import struct, sys\n"
+                "MAGIC = b'FWx0'\n"
+                "args = sys.argv[1:]\n"
+                "truncate = '-T' in args\n"
+                "img = args[-1]\n"
+                "def opt(k):\n"
+                "    return args[args.index(k)+1] if k in args else None\n"
+                "def peel(raw, want_type):\n"
+                "    if len(raw) < 12 or raw[-4:] != MAGIC:\n"
+                "        return None, raw\n"
+                "    t, ln = struct.unpack('>II', raw[-12:-4])\n"
+                "    if t != want_type or len(raw) < 12 + ln:\n"
+                "        return None, raw\n"
+                "    return raw[-12-ln:-12], raw[:-12-ln]\n"
+                "def append_tlv(path, t, blob):\n"
+                "    with open(path, 'ab') as f:\n"
+                "        f.write(blob + struct.pack('>II', t, len(blob)) + MAGIC)\n"
+                "if '-I' in args:\n"
+                "    append_tlv(img, 1, open(opt('-I'), 'rb').read())\n"
+                "elif '-S' in args:\n"
+                "    append_tlv(img, 2, open(opt('-S'), 'rb').read())\n"
+                "elif '-s' in args:\n"
+                "    blob, rest = peel(open(img, 'rb').read(), 2)\n"
+                "    if blob is None: sys.exit(1)\n"
+                "    out = opt('-s')\n"
+                "    if out != '/dev/null': open(out, 'wb').write(blob)\n"
+                "    if truncate: sys.stdout.buffer.write(rest)\n"
+                "elif '-i' in args:\n"
+                "    raw = open(img, 'rb').read()\n"
+                "    _, raw2 = peel(raw, 2)\n"
+                "    blob, rest = peel(raw2, 1)\n"
+                "    if blob is None: sys.exit(1)\n"
+                "    out = opt('-i')\n"
+                "    if out != '/dev/null': open(out, 'wb').write(blob)\n"
+                "    if truncate: sys.stdout.buffer.write(rest)\n",
+                encoding="utf-8",
+            )
+            (hbin / "fwtool").chmod(0o755)
+
+            sysup = t / "redmi_ax6-stock-squashfs-sysupgrade.bin"
+            sysup.write_bytes(b"AX6-SYNTHETIC-SYSUPGRADE-PAYLOAD-" + bytes(range(128)))
+            meta = t / "meta.json"
+            meta.write_text(json.dumps({
+                "compat_version": "1.0",
+                "supported_devices": ["redmi,ax6-stock"],
+                "version": {"revision": "r0-b181e46", "target": "qualcommax/ipq807x", "board": "redmi_ax6-stock"},
+            }), encoding="utf-8")
+            subprocess.run([str(hbin / "fwtool"), "-I", str(meta), str(sysup)], check=True)
+            build_sig = t / "build.ucert"
+            build_sig.write_bytes(b"BUILD-KEY-UCERT-PLACEHOLDER")
+            subprocess.run([str(hbin / "fwtool"), "-S", str(build_sig), str(sysup)], check=True)
+            out_json = t / "receipt.json"
+            proc = subprocess.run(
+                [sys.executable, str(script), "--host-bin", str(hbin), "--sysupgrade", str(sysup), "--output", str(out_json)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + "\n" + proc.stderr)
+            rec = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(rec["status"], "PASS_POST_BUILD_TRUST_REAL_CRYPTO")
+            self.assertTrue(rec["ucert_host_installed"])
+            self.assertTrue(rec["rd02_bind_passed"])
+            self.assertGreaterEqual(len(rec["cases"]), 19)
+            self.assertEqual(rec["guard_trust_crypto"]["states_verified"], ["ENROLL", "ROTATE", "REVOKE", "RECOVER"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
