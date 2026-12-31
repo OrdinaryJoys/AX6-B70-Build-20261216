@@ -406,6 +406,50 @@ class Validator(unittest.TestCase):
         data['rule4'][0]['priority'] = 32767
         self.check(args, data, 1)
 
+    def test_r15_masked_ipv6_prefix_comparison(self):
+        # RT-UC-01: kernel canonicalizes fdfe:dcba:9876::1/64 as fdfe:dcba:9876::/64
+        args, data = fixture(fakeip_range6='fdfe:dcba:9876::1/64')
+        f6 = next(r for r in data['rule6'] if r.get('priority') == 1887)
+        f6['dst'] = 'fdfe:dcba:9876::'
+        self.check(args, data, 0)
+        # Distinct /64 prefix must still fail as stale (status 1)
+        f6['dst'] = 'fdfe:dcba:9877::'
+        self.check(args, data, 1)
+
+    def test_r15_rejects_vmap_bypass(self):
+        args, data = fixture()
+        data['fw4']['nftables'].append({
+            'rule': {
+                'family': 'inet', 'table': 'fw4', 'chain': 'dstnat',
+                'expr': [{
+                    'map': {
+                        'key': {'meta': {'key': 'iifname'}},
+                        'data': {'set': [['wan', {'jump': {'target': 'openclash'}}]]}
+                    }
+                }]
+            }
+        })
+        self.check(args, data, 1)
+
+    def test_r15_rejects_dead_redirect_after_unconditional_return(self):
+        args, data = fixture()
+        items = data['fw4']['nftables']
+        idx = next(i for i, item in enumerate(items)
+                   if item.get('rule', {}).get('chain') == 'openclash')
+        items.insert(idx, {
+            'rule': {'family': 'inet', 'table': 'fw4', 'chain': 'openclash',
+                     'expr': [{'counter': {}}, {'return': None}]}
+        })
+        self.check(args, data, 1)
+
+    def test_r15_accepts_meta_l4proto(self):
+        args, data = fixture(mode='redir-host', v6='0', udp='0')
+        rule = entries(data)[0]
+        for expr in rule['expr']:
+            if expr.get('match', {}).get('left') == {'payload': {'protocol': 'ip', 'field': 'protocol'}}:
+                expr['match']['left'] = {'meta': {'key': 'l4proto'}}
+        self.check(args, data, 0)
+
 
 class Watchdog(unittest.TestCase):
     def setUp(self):

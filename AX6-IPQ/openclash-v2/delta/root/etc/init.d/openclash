@@ -1113,6 +1113,9 @@ restart()
    if [ "${AX6_JOB_STOP_EXPECTED+x}" = x ]; then
       [ "$(uci_get_config enable)" = 1 ] || return 1
    fi
+   # R15 (BUG-R13-OC-SIG): restore B83-H02 signal-safe restart across SSH disconnect.
+   trap '' TERM HUP PIPE
+   command -v _procd_leave_cgroup >/dev/null 2>&1 && _procd_leave_cgroup 2>/dev/null || true
    echo "OpenClash Restart..."
    LOG_TIP "OpenClash Restart..."
    check_run_quick
@@ -1182,7 +1185,10 @@ boot()
 {
    delay_start=$(uci_get_config "delay_start" || echo 0)
    enable=$(uci_get_config "enable")
-   if [ "$delay_start" -gt 0 ] && [ "$enable" == "1" ]; then
+   if [ "$enable" != "1" ]; then
+      return 0
+   fi
+   if [ "$delay_start" -gt 0 ]; then
       LOG_OUT "Enable Delay Start, OpenClash Will Start After【$delay_start】Seconds..."
       sleep "$delay_start"
    fi

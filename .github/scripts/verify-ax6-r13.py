@@ -43,7 +43,7 @@ def verify(root, mode, tree):
         require(sha(root / f) == d[name], name)
     for name in ('OPENCLASH_REF','OPENCLASH_CORE_COMMIT_PIN','METACUBEXD_COMMIT_PIN','SOURCE_COMMIT'):
         require(re.fullmatch('[a-f0-9]{40}', d[name]), name)
-    require(d['SOURCE_QCA_NSS_ECM_PKG_RELEASE'] == '21', 'ECM release')
+    require(d['SOURCE_QCA_NSS_ECM_PKG_RELEASE'] == '22', 'ECM release')
     require(d['AX6_SOURCE_DATE_EPOCH'] == '1798185258', 'epoch')
     if mode == 'inputs':
         return
@@ -57,7 +57,7 @@ def verify(root, mode, tree):
         require(sha(tree / n) == h, n)
         seen.add(n)
     if mode == 'stage':
-        require(len(seen) == 893, 'post count')
+        require(len(seen) == 897, 'post count')
         require(read(tree/'version.date') == (d['AX6_SOURCE_DATE_EPOCH']+'\n').encode(), 'wrong epoch')
         meta = variables(tree/'.openclash-build.env')
         for k in ['OPENCLASH_ACTUAL_COMMIT','OPENCLASH_RESOLVED_COMMIT','OPENCLASH_CORE_COMMIT',

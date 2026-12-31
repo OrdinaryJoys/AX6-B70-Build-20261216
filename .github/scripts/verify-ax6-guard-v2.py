@@ -362,7 +362,7 @@ def packages(data, make):
     release, = re.findall(r'^PKG_RELEASE:=(\d+)$', make, re.M)
     need(guard['Version'] == version + '-r' + release and guard['Architecture'] == 'aarch64_cortex-a53'
          and (DEPS | {'libopenssl3'}) <= set(guard['Depends'].split(', ')), 'guard version/architecture/dependencies')
-    for name, ver in [('kmod-qca-nss-ecm', '6.18.38.13.1.2026.04.03~8c7355b-r21'),
+    for name, ver in [('kmod-qca-nss-ecm', '6.18.38.13.1.2026.04.03~8c7355b-r22'),
                       ('zerotier', '1.16.2-r3'), ('busybox', '1.38.0-r4'), ('bash', '5.3-r5')]:
         need(installed[name]['Status'] == 'install ok installed' and installed[name]['Version'] == ver, name)
     oc = installed['luci-app-openclash']['Version']

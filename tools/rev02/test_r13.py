@@ -31,7 +31,7 @@ class Admission(unittest.TestCase):
 
     def test_lock_positive_and_mutations(self):
         args = argparse.Namespace(source_root=self.root, prepared=self.root)
-        locks = dict(SOURCE_COMMIT=r13.SOURCE, SOURCE_QCA_NSS_ECM_PKG_RELEASE='21',
+        locks = dict(SOURCE_COMMIT=r13.SOURCE, SOURCE_QCA_NSS_ECM_PKG_RELEASE='22',
                      SOURCE_PATCHSET_MANIFEST_SHA256=r13.MANIFEST)
         spec = dict(locks=locks, packages={}, prepared={}, source={})
         self.assertEqual(r13.host.inputs(args, spec), {})

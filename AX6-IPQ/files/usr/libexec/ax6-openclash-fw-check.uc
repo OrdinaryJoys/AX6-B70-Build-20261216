@@ -113,6 +113,27 @@ for (let name, idx in links)
 if (links[identity[1]] != int(identity[2])) fail('LAN identity differs from interface snapshot', 2);
 if (need_tun && !('utun' in links)) fail('required utun interface missing', 2);
 
+function vmap_openclash_target(node) {
+	if (type(node) == 'array') {
+		for (let el in node) {
+			let t = vmap_openclash_target(el);
+			if (t) return t;
+		}
+		return null;
+	}
+	if (type(node) == 'object') {
+		if (node.jump?.target && match(node.jump.target, /^openclash(_v6|_mangle|_mangle_v6)?$/))
+			return node.jump.target;
+		if (node.goto?.target && match(node.goto.target, /^openclash(_v6|_mangle|_mangle_v6)?$/))
+			return node.goto.target;
+		for (let k in node) {
+			let t = vmap_openclash_target(node[k]);
+			if (t) return t;
+		}
+	}
+	return null;
+}
+
 let chains = {}, backends = {};
 for (let item in data.fw4.nftables) {
 	let chain = item.chain;
@@ -123,6 +144,12 @@ for (let item in data.fw4.nftables) {
 	backends[rule.chain] ??= [];
 	push(backends[rule.chain], rule);
 	if (rule.chain != 'dstnat' && rule.chain != 'mangle_prerouting') continue;
+	for (let expr in rule.expr) {
+		if (expr.map || expr.vmap) {
+			let vtarget = vmap_openclash_target(expr.map || expr.vmap);
+			if (vtarget) fail(`unsupported ${vtarget} vmap entry`, 1);
+		}
+	}
 	let targets = filter(rule.expr, e => e.jump || e.goto);
 	for (let verdict in targets) {
 		let target = (verdict.jump || verdict.goto).target;
@@ -140,15 +167,17 @@ for (let item in data.fw4.nftables) {
 			values[key] = scalar(m.right);
 			if (key == 'nfproto' && type(values[key]) == 'int')
 				values[key] = values[key] == 2 ? 'ipv4' : values[key] == 10 ? 'ipv6' : values[key];
-			if ((key == 'ip.protocol' || key == 'ip6.nexthdr') && type(values[key]) == 'int')
+			if ((key == 'ip.protocol' || key == 'ip6.nexthdr' || key == 'l4proto') && type(values[key]) == 'int')
 				values[key] = values[key] == 6 ? 'tcp' : values[key] == 17 ? 'udp' : values[key];
 		}
 		let proto = want.family == 'ipv4' ? 'ip.protocol' : 'ip6.nexthdr';
+		let matched_proto = values[proto] != null ? values[proto] : (values.nfproto == want.family ? values.l4proto : null);
 		// nft omits redundant nfproto when an ip/ip6 payload match implies it.
 		// The protocol-specific key (not just the TCP/UDP value) binds the family.
 		let implicit = want.protocol && values.nfproto == null && values[proto] == want.protocol;
-		if ((!implicit && values.nfproto != want.family) || (want.protocol && values[proto] != want.protocol))
+		if ((!implicit && values.nfproto != want.family) || (want.protocol && matched_proto != want.protocol))
 			fail(`wrong ${target} family/protocol`, 1);
+		if (values[proto] != null && values.l4proto != null) fail(`ambiguous ${target} protocol match`, 1);
 		let base = (want.protocol ? 2 : 1) - (implicit ? 1 : 0);
 		let idx = number(values.iif);
 		if ('iif' in values && type(values.iif) == 'string') {
@@ -173,19 +202,27 @@ for (let name, want in expected) {
 		fail(`missing/wrong ${want.chain} hook`, 2);
 	if (want.lan != 1 || want.lo != (want.chain == 'mangle_prerouting' ? 1 : 0))
 		fail(`missing/duplicate ${name} entry`, 1);
-	// Reject counter/RETURN-only remnants. This is not reachability proof.
+	// Reject counter/RETURN-only remnants and dead code after an unconditional
+	// terminal verdict (return/drop/accept with no match conditions).
 	let functional = false;
-	for (let rule in backends[name] || []) for (let expr in rule.expr) {
-		if (name == 'openclash' || name == 'openclash_v6') {
-			if (expr.redirect) functional = true;
+	for (let rule in backends[name] || []) {
+		let has_match = false, has_term = false, has_action = false;
+		for (let expr in rule.expr) {
+			if (expr.match) has_match = true;
+			if (name == 'openclash' || name == 'openclash_v6') {
+				if (expr.redirect) has_action = true;
+			}
+			else if (expr.tproxy || (expr.mangle?.key?.meta?.key == 'mark' && number(expr.mangle.value) == 354))
+				has_action = true;
+			if ('return' in expr || 'drop' in expr || 'accept' in expr) has_term = true;
 		}
-		else if (expr.tproxy || (expr.mangle?.key?.meta?.key == 'mark' && number(expr.mangle.value) == 354))
-			functional = true;
+		if (has_action) { functional = true; break; }
+		if (!has_match && has_term) break;
 	}
 	if (!chains[name] || !functional) fail(`missing functional ${name} backend`, 1);
 }
 
-function canonical_ipv6(value) {
+function parse_ipv6_groups(value) {
 	let v = lc(value);
 	let halves = split(v, '::');
 	if (length(halves) > 2) return null;
@@ -211,8 +248,12 @@ function canonical_ipv6(value) {
 		push(nums, int(groups[i], 16));
 		i++;
 	}
+	return nums;
+}
+
+function format_ipv6_groups(nums) {
 	let best_start = -1, best_len = 0, cur_start = -1, cur_len = 0;
-	i = 0;
+	let i = 0;
 	while (i < 8) {
 		if (nums[i] == 0) {
 			if (cur_start < 0) { cur_start = i; cur_len = 1; } else cur_len++;
@@ -232,6 +273,32 @@ function canonical_ipv6(value) {
 	i = 0;
 	while (i < 8) { push(out, sprintf('%x', nums[i])); i++; }
 	return join(':', out);
+}
+
+function canonical_ipv6(value) {
+	let nums = parse_ipv6_groups(value);
+	if (nums == null) return null;
+	return format_ipv6_groups(nums);
+}
+
+function canonical_ipv6_prefix(value, plen) {
+	let nums = parse_ipv6_groups(value);
+	if (nums == null || plen < 0 || plen > 128) return null;
+	let bits = plen;
+	let i = 0;
+	while (i < 8) {
+		if (bits >= 16) {
+			bits -= 16;
+		} else if (bits > 0) {
+			let mask = (65536 - (1 << (16 - bits))) & 65535;
+			nums[i] = nums[i] & mask;
+			bits = 0;
+		} else {
+			nums[i] = 0;
+		}
+		i++;
+	}
+	return format_ipv6_groups(nums);
 }
 
 function preferred_priority(family, tunnel, rule) {
@@ -309,8 +376,8 @@ if (v6 == '1' && (v6mode == '2' || v6mode == '3') && fake6_enabled &&
 	(router_self_proxy == '1' || (enable_redirect_dns != '2' && base_mode == 'fake-ip'))) {
 	let fm = match(fakeip_range6, /^([0-9a-fA-F:]+)(\/([0-9]{1,3}))?$/);
 	if (!fm) fail('unsupported fake-ip6 range', 2);
-	let dst = canonical_ipv6(fm[1]);
 	let plen = fm[3] != null ? int(fm[3]) : 128;
+	let dst = canonical_ipv6_prefix(fm[1], plen);
 	if (dst == null || plen < 0 || plen > 128) fail('unsupported fake-ip6 range', 2);
 	let f6 = filter(data.rule6, r => number(r.priority) == 1887);
 	if (length(f6) == 0) fail('missing IPv6 fake-ip6 rule', 1);
@@ -322,8 +389,10 @@ if (v6 == '1' && (v6mode == '2' || v6mode == '3') && fake6_enabled &&
 	let shaped = filter(owned, r => r.dst != null && canonical_ipv6(r.dst) != null &&
 		(r.dstlen == null || (number(r.dstlen) == 128 || number(r.dstlen) > 0)));
 	if (length(shaped) != length(owned)) fail('ambiguous IPv6 fake-ip6 rule', 2);
-	let good = filter(shaped, r => canonical_ipv6(r.dst) == dst &&
-		(r.dstlen == null ? 128 : number(r.dstlen)) == plen);
+	let good = filter(shaped, r => {
+		let rplen = r.dstlen == null ? 128 : number(r.dstlen);
+		return rplen == plen && canonical_ipv6_prefix(r.dst, rplen) == dst;
+	});
 	if (length(good) == 0) fail('stale IPv6 fake-ip6 rule', 1);
 	if (length(good) > 1) fail('duplicate IPv6 fake-ip6 rule', 1);
 	if (length(good) != length(shaped)) fail('stale IPv6 fake-ip6 rule', 1);

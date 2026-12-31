@@ -21,6 +21,7 @@ set -u
 usage() {
     cat <<EOF
 Usage: $0 <vlan-id> <name> <ip/cidr> [port1 port2 ...]
+       $0 recover
 
 NSS-compatible VLAN setup using 802.1q sub-interfaces.
 
@@ -29,6 +30,7 @@ Arguments:
   name      lowercase, [a-z][a-z0-9_]*  e.g. 'guest', 'iot', 'office'
   ip/cidr   gateway address, e.g. 192.168.40.1/24
   port      lan1 / lan2 / lan3 / lan4 (default: all 4)
+  recover   verify and roll back an interrupted .ax6-vlan.pending journal
 
 Example:
   $0 40 iot 192.168.40.1/24 lan1 lan2
@@ -39,15 +41,6 @@ EOF
     exit 1
 }
 
-if [ "$#" -lt 3 ]; then
-    usage
-fi
-
-VID="$1"
-NAME="$2"
-IPADDR="$3"
-shift 3
-PORTS="${*:-lan1 lan2 lan3 lan4}"
 CONFIG_DIR="${VLAN_ADD_CONFIG_DIR:-/etc/config}"
 BACKUP_DIR=
 WORK=
@@ -77,6 +70,42 @@ undo_one() {
         cmp -s "$old" "$old.restore" && check_file "$file" "$old.want" &&
         mv -f "$old.restore" "$file" && cmp -s "$file" "$old"
 }
+
+if [ "$#" -eq 1 ] && [ "$1" = "recover" ]; then
+    exec 8>>"${AX6_NET_APPLY_LOCK_FILE:-/var/lock/ax6-net-apply.lock}" || exit 7
+    flock -n 8 || { echo "error: network transaction unavailable" >&2; exit 7; }
+    journal="$CONFIG_DIR/.ax6-vlan.pending"
+    if [ ! -e "$journal" ] && [ ! -L "$journal" ]; then
+        echo "No pending VLAN transaction found."
+        exit 0
+    fi
+    if [ ! -d "$journal" ] || [ -L "$journal" ]; then
+        echo "error: invalid pending journal path $journal" >&2
+        exit 9
+    fi
+    BACKUP_DIR="$journal"
+    keep=0
+    for pkg in dhcp firewall network; do
+        undo_one "$pkg" || keep=1
+    done
+    if [ "$keep" -ne 0 ]; then
+        echo "error: cannot safely recover pending VLAN transaction; backup retained in $journal" >&2
+        exit 9
+    fi
+    rm -rf "$journal" || { echo "error: unable to remove recovered journal $journal" >&2; exit 9; }
+    echo "Pending VLAN transaction recovered cleanly."
+    exit 0
+fi
+
+if [ "$#" -lt 3 ]; then
+    usage
+fi
+
+VID="$1"
+NAME="$2"
+IPADDR="$3"
+shift 3
+PORTS="${*:-lan1 lan2 lan3 lan4}"
 
 cleanup() {
     rc=$?

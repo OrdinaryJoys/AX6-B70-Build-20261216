@@ -57,8 +57,8 @@ function index()
 	entry({"admin", "services", "openclash", "switch_rule_mode"}, call("action_switch_rule_mode"))
 	entry({"admin", "services", "openclash", "switch_run_mode"}, call("action_switch_run_mode"))
 	entry({"admin", "services", "openclash", "dashboard_type"}, call("action_dashboard_type"))
-	entry({"admin", "services", "openclash", "switch_dashboard"}, call("action_switch_dashboard"))
-	entry({"admin", "services", "openclash", "delete_dashboard"}, call("action_delete_dashboard"))
+	entry({"admin", "services", "openclash", "switch_dashboard"}, post("action_switch_dashboard"))
+	entry({"admin", "services", "openclash", "delete_dashboard"}, post("action_delete_dashboard"))
 	entry({"admin", "services", "openclash", "default_dashboard"}, call("action_default_dashboard"))
 	entry({"admin", "services", "openclash", "get_run_mode"}, call("action_get_run_mode"))
 	entry({"admin", "services", "openclash", "create_file"}, post("create_file"))
@@ -506,8 +506,10 @@ function action_flush_dns_cache()
 		local dase = dase() or ""
 		local cn_port = cn_port()
 		if daip and cn_port then
-			fake_ip_state = SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H "Authorization: Bearer %s" -XPOST http://"%s":"%s"/cache/fakeip/flush', dase, daip, cn_port))
-			dns_state = SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H "Authorization: Bearer %s" -XPOST http://"%s":"%s"/cache/dns/flush', dase, daip, cn_port))
+			local auth_hdr = UTIL.shellquote("Authorization: Bearer " .. tostring(dase))
+			local api_base = "http://" .. tostring(daip) .. ":" .. tostring(cn_port)
+			fake_ip_state = SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H %s -XPOST %s', auth_hdr, UTIL.shellquote(api_base .. "/cache/fakeip/flush")))
+			dns_state = SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H %s -XPOST %s', auth_hdr, UTIL.shellquote(api_base .. "/cache/dns/flush")))
 		end
 	end
 	HTTP.prepare_content("application/json")
@@ -525,7 +527,7 @@ function action_flush_smart_cache()
 		local dase = dase() or ""
 		local cn_port = cn_port()
 		if daip and cn_port then
-			flush_state = SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H "Authorization: Bearer %s" -XPOST http://"%s":"%s"/cache/smart/flush', dase, daip, cn_port))
+			flush_state = SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H %s -XPOST %s', UTIL.shellquote("Authorization: Bearer " .. tostring(dase)), UTIL.shellquote("http://" .. tostring(daip) .. ":" .. tostring(cn_port) .. "/cache/smart/flush")))
 		end
 	end
 	HTTP.prepare_content("application/json")
@@ -933,8 +935,9 @@ function action_rule_mode(internal)
 		local cn_port_val = cn_port()
 		if daip_val and cn_port_val then
 			local info = json.parse(SYS.exec(string.format(
-				'curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H "Authorization: Bearer %s" -XGET http://"%s":"%s"/configs',
-				dase_val, daip_val, cn_port_val)))
+				'curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H %s -XGET %s',
+				UTIL.shellquote("Authorization: Bearer " .. tostring(dase_val)),
+				UTIL.shellquote("http://" .. tostring(daip_val) .. ":" .. tostring(cn_port_val) .. "/configs"))))
 			if info and info["mode"] then
 				mode = info["mode"]
 			end
@@ -953,14 +956,16 @@ function action_switch_rule_mode()
 	local cn_port = cn_port()
 	mode = HTTP.formvalue("rule_mode")
 
-	if not mode then
-		HTTP.status(500, "Missing parameters")
+	local allowed_modes = { rule = true, global = true, direct = true }
+	if not mode or not allowed_modes[string.lower(mode)] then
+		HTTP.status(400, "Invalid parameters")
 		return
 	end
+	mode = string.lower(mode)
 
 	if is_running() then
 		if not daip or not cn_port then HTTP.status(500, "Switch Failed") return end
-		info = SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H "Authorization: Bearer %s" -XPATCH http://"%s":"%s"/configs -d \'{\"mode\": \"%s\"}\'', dase, daip, cn_port, mode))
+		info = SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H %s -XPATCH %s -d %s', UTIL.shellquote("Authorization: Bearer " .. tostring(dase)), UTIL.shellquote("http://" .. tostring(daip) .. ":" .. tostring(cn_port) .. "/configs"), UTIL.shellquote(string.format('{"mode": "%s"}', mode))))
 		if info ~= "" then
 			HTTP.status(500, "Switch Failed")
 		end
@@ -1010,7 +1015,7 @@ function action_log_level()
 		local dase = dase() or ""
 		local cn_port = cn_port()
 		if not daip or not cn_port then return end
-		info = json.parse(SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H "Authorization: Bearer %s" -XGET http://"%s":"%s"/configs', dase, daip, cn_port)))
+		info = json.parse(SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H %s -XGET %s', UTIL.shellquote("Authorization: Bearer " .. tostring(dase)), UTIL.shellquote("http://" .. tostring(daip) .. ":" .. tostring(cn_port) .. "/configs"))))
 		if info then
 			level = info["log-level"]
 		else
@@ -1032,8 +1037,10 @@ function action_switch_log()
 		local dase = dase() or ""
 		local cn_port = cn_port()
 		level = HTTP.formvalue("log_level")
-		if not daip or not cn_port or not level then HTTP.status(500, "Switch Failed") return end
-		info = SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H "Authorization: Bearer %s" -XPATCH http://"%s":"%s"/configs -d \'{\"log-level\": \"%s\"}\'', dase, daip, cn_port, level))
+		local allowed_levels = { silent = true, error = true, warning = true, info = true, debug = true }
+		if not daip or not cn_port or not level or not allowed_levels[string.lower(level)] then HTTP.status(400, "Invalid parameters") return end
+		level = string.lower(level)
+		info = SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H %s -XPATCH %s -d %s', UTIL.shellquote("Authorization: Bearer " .. tostring(dase)), UTIL.shellquote("http://" .. tostring(daip) .. ":" .. tostring(cn_port) .. "/configs"), UTIL.shellquote(string.format('{"log-level": "%s"}', level))))
 		if info ~= "" then
 			HTTP.status(500, "Switch Failed")
 		end
@@ -1235,8 +1242,9 @@ function action_toolbar_show()
 			local fdi, fdo = nixio.pipe()
 			if not fdi or not fdo then return nil end
 			local cmd = string.format(
-				'curl -sL -m 3 -H "Content-Type: application/json" -H "Authorization: Bearer %s" -XGET "http://%s:%s/%s"',
-				dase, daip, cn_port, endpoint
+				'curl -sL -m 3 -H "Content-Type: application/json" -H %s -XGET %s',
+				UTIL.shellquote("Authorization: Bearer " .. tostring(dase)),
+				UTIL.shellquote("http://" .. tostring(daip) .. ":" .. tostring(cn_port) .. "/" .. tostring(endpoint))
 			)
 			local child = nixio.fork()
 			if child > 0 then
@@ -1305,8 +1313,10 @@ function action_toolbar_show()
 		else
 			if t_job then pcall(t_job.fdi.close, t_job.fdi) end
 			if c_job then pcall(c_job.fdi.close, c_job.fdi) end
-			traffic = json.parse(SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H "Authorization: Bearer %s" -XGET http://"%s":"%s"/traffic', dase, daip, cn_port)))
-			connections = json.parse(SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H "Authorization: Bearer %s" -XGET http://"%s":"%s"/connections', dase, daip, cn_port)))
+			local auth_hdr = UTIL.shellquote("Authorization: Bearer " .. tostring(dase))
+			local api_base = "http://" .. tostring(daip) .. ":" .. tostring(cn_port)
+			traffic = json.parse(SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H %s -XGET %s', auth_hdr, UTIL.shellquote(api_base .. "/traffic"))))
+			connections = json.parse(SYS.exec(string.format('curl -sL -m 3 --retry 2 -H "Content-Type: application/json" -H %s -XGET %s', auth_hdr, UTIL.shellquote(api_base .. "/connections"))))
 		end
 
 		if traffic and connections and connections.connections then
@@ -1415,8 +1425,16 @@ end
 
 function action_switch_dashboard()
 	local switch_name = HTTP.formvalue("name")
-	local switch_type = HTTP.formvalue("type")
-	local state = SYS.call(string.format('/usr/share/openclash/openclash_download_dashboard.sh "%s" "%s" >/dev/null 2>&1', switch_name, switch_type))
+	local switch_type = HTTP.formvalue("type") or ""
+	local allowed_names = { Dashboard = true, Yacd = true, Metacubexd = true, Zashboard = true }
+	local allowed_types = { Official = true, Meta = true, Razord = true, MetaCubeXD = true, Zashboard = true, [""] = true }
+	if not switch_name or not allowed_names[switch_name] or not allowed_types[switch_type] then
+		HTTP.status(400, "Invalid dashboard parameters")
+		HTTP.prepare_content("application/json")
+		HTTP.write_json({ download_state = 1, error = "Invalid dashboard parameters" })
+		return
+	end
+	local state = SYS.call(string.format('/usr/share/openclash/openclash_download_dashboard.sh %s %s >/dev/null 2>&1', UTIL.shellquote(switch_name), UTIL.shellquote(switch_type)))
 	if switch_name == "Dashboard" and tonumber(state) == 0 then
 		if switch_type == "Official" then
 			uci:set("openclash", "config", "dashboard_type", "Official")
@@ -1442,7 +1460,14 @@ end
 
 function action_delete_dashboard()
 	local delete_name = HTTP.formvalue("name")
-	local delete_path = string.format("/usr/share/openclash/ui/%s", string.lower(delete_name))
+	local allowed_delete = { Dashboard = "dashboard", Yacd = "yacd", Metacubexd = "metacubexd", Zashboard = "zashboard" }
+	if not delete_name or not allowed_delete[delete_name] then
+		HTTP.status(400, "Invalid dashboard name")
+		HTTP.prepare_content("application/json")
+		HTTP.write_json({ delete_state = 0, error = "Invalid dashboard name" })
+		return
+	end
+	local delete_path = "/usr/share/openclash/ui/" .. allowed_delete[delete_name]
 
 	local panels = {
 		"/usr/share/openclash/ui/dashboard",
@@ -1466,7 +1491,7 @@ function action_delete_dashboard()
 		return
 	end
 
-	local state = SYS.call(string.format("rm -rf '%s' >/dev/null 2>&1", delete_path)) == 0 and 1 or 0
+	local state = SYS.call(string.format("rm -rf -- %s >/dev/null 2>&1", UTIL.shellquote(delete_path))) == 0 and 1 or 0
 	if tonumber(state) == 1 then
 		if delete_name == "Dashboard" then
 			uci:set("openclash", "config", "dashboard_type", "Official")
@@ -3723,7 +3748,7 @@ function action_switch_oc_setting()
 			return false
 		end
 
-		local reload_result = SYS.exec(string.format('curl -sL -m 5 --connect-timeout 2 --retry 2 -H "Content-Type: application/json" -H "Authorization: Bearer %s" -XPUT http://"%s":"%s"/configs?force=true -d \'{"path":"%s"}\' 2>&1', dase, daip, cn_port, runtime_config_path))
+		local reload_result = SYS.exec(string.format('curl -sL -m 5 --connect-timeout 2 --retry 2 -H "Content-Type: application/json" -H %s -XPUT %s -d %s 2>&1', UTIL.shellquote("Authorization: Bearer " .. tostring(dase)), UTIL.shellquote("http://" .. tostring(daip) .. ":" .. tostring(cn_port) .. "/configs?force=true"), UTIL.shellquote(json.stringify({ path = runtime_config_path }))))
 
 		if reload_result ~= "" then
 			HTTP.status(500, "Switch Failed")
@@ -5189,6 +5214,11 @@ function action_overwrite_subscribe_info()
 		HTTP.write_json({status = "error", message = "Invalid filename"})
 		return
 	end
+	if old_filename and old_filename ~= "" and not is_safe_filename(old_filename) then
+		HTTP.prepare_content("application/json")
+		HTTP.write_json({status = "error", message = "Invalid old filename"})
+		return
+	end
 
 	if filename then
 		section_name = filename:match("([^/]+)$")
@@ -5264,7 +5294,7 @@ function action_overwrite_subscribe_info()
 				return
 			end
 			local is_valid_url = false
-			if url:match("^https?://") and not url:find("\n") and not url:find("|") then
+			if url:match("^https?://[%w%.%-_~:/%?#%[%]@!$&'%(%)%*%+,;=%%]+$") and not url:find("[%s%c"`$\\|;&]") then
 				is_valid_url = true
 			end
 			if not is_valid_url then
@@ -5307,7 +5337,7 @@ function action_overwrite_subscribe_info()
 		if need_download then
 			local tmp_file = "/tmp/openclash_overwrite_download"
 			SYS.call("rm -f " .. tmp_file)
-			local ret = SYS.call(string.format('curl -fsSL --connect-timeout 5 -m 30 --retry 2 "%s" -o "%s"', url, tmp_file))
+			local ret = SYS.call(string.format('curl -fsSL --connect-timeout 5 -m 30 --retry 2 -- %s -o %s', UTIL.shellquote(url), UTIL.shellquote(tmp_file)))
 			local stat = fs.stat(tmp_file)
 			if ret ~= 0 or not stat or stat.type ~= "regular" or stat.size == 0 then
 				SYS.call("rm -f " .. tmp_file)

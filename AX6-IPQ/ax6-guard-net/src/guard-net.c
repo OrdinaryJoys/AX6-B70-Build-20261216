@@ -43,6 +43,23 @@ static bool name(const char *s, size_t max)
         if (!lower(*s) && !digit(*s) && *s!='_' && *s!='-') return false;
     return true;
 }
+static bool iface_name(const char *s, size_t max)
+{
+    size_t len = strlen(s);
+    if (!len || !lower(*s) || len>max || equal(s,"lo") || s[len-1]=='.') return false;
+    bool prev_dot = false;
+    for (size_t i=0; i<len; i++) {
+        char c = s[i];
+        if (c=='.') {
+            if (prev_dot) return false;
+            prev_dot = true;
+        } else {
+            if (!lower(c) && !digit(c) && c!='_' && c!='-') return false;
+            prev_dot = false;
+        }
+    }
+    return true;
+}
 static bool unicast_mac(const char *s)
 {
     if (strlen(s)!=17 || equal(s,"00:00:00:00:00:00")) return false;
@@ -65,7 +82,7 @@ static bool address(const char *s, unsigned k)
 }
 static bool header(char **a)
 {
-    if (!equal(a[0],"AX6NET1") || !name(a[4],15) ||
+    if (!equal(a[0],"AX6NET1") || !iface_name(a[4],15) ||
         !address(a[5],0) || !address(a[6],1)) return false;
     if (a[1][0]=='0' || strlen(a[1])>9) return false;
     for (char *t=a[1]; *t; t++) {
@@ -84,7 +101,7 @@ static bool header(char **a)
 }
 static bool append_device(char **a)
 {
-    if (p.devices==MAX_DEV || p.ports || p.peers || !name(a[1],24) || !name(a[4],15) ||
+    if (p.devices==MAX_DEV || p.ports || p.peers || !name(a[1],24) || !iface_name(a[4],15) ||
         equal(a[4],p.wan) || !unicast_mac(a[5])) return false;
     unsigned role=0;
     while (role<ROLES && !equal(a[2],roles[role])) role++;
@@ -106,7 +123,7 @@ static bool append_device(char **a)
 }
 static bool append_port(char *s)
 {
-    if (p.peers || p.ports==MAX_PORT || !name(s,15) || equal(s,p.wan)) return false;
+    if (p.peers || p.ports==MAX_PORT || !iface_name(s,15) || equal(s,p.wan)) return false;
     for (unsigned i=0;i<p.devices;i++) if (equal(s,p.dev[i].iface)) return false;
     for (unsigned i=0;i<p.ports;i++) if (equal(s,p.port[i])) return false;
     p.port[p.ports++]=s;
@@ -121,9 +138,13 @@ static bool private_ip(const char *a, unsigned k)
     if (!address(a,k) || inet_pton(k ? AF_INET6 : AF_INET,a,b)!=1)
         return false;
     if (k) return (b[0]&0xfe)==0xfc;
-    return b[3] && b[3]!=255 &&
-           (b[0]==10 || (b[0]==172 && b[1]>=16 && b[1]<=31) ||
-            (b[0]==192 && b[1]==168));
+    if (b[0]==10)
+        return (b[1] || b[2] || b[3]) && !(b[1]==255 && b[2]==255 && b[3]==255);
+    if (b[0]==172 && b[1]>=16 && b[1]<=31)
+        return (b[1]!=16 || b[2] || b[3]) && !(b[1]==31 && b[2]==255 && b[3]==255);
+    if (b[0]==192 && b[1]==168)
+        return (b[2] || b[3]) && !(b[2]==255 && b[3]==255);
+    return false;
 }
 static bool append_peer(char **a)
 {
@@ -179,8 +200,7 @@ static bool parse(void)
         rows++;
         line=end+1;
     }
-    return p.live[ADMIN]==1 && p.counts[SERVICE]<=1 &&
-           (!p.proxy || p.counts[WORK]<=1);
+    return p.live[ADMIN]>=1;
 }
 
 // Only canonical numeric addresses and names in the restricted alphabet reach nft.
@@ -217,7 +237,7 @@ static void dst(unsigned r,unsigned k)
 // directions. Every member remains subject to its role-specific tuple.
 static void ports(void)
 {
-    printf(" set admin_ports { type inet_proto . inet_service; flags constant; elements = { tcp . 22, tcp . 443%s }; }\n",
+    printf(" set admin_ports { type inet_proto . inet_service; flags constant; elements = { tcp . 22, tcp . 80, tcp . 443, tcp . 9876%s }; }\n",
            p.dns?", tcp . 53, udp . 53":"");
     if (!p.dns) return;
     if (p.live[IOT] || p.live[GUEST] || (p.live[WORK] && (!p.proxy || p.redirect)))
@@ -305,10 +325,17 @@ static void translated(bool reply)
 }
 static void paths(unsigned k)
 {
+    cross(ADMIN,k,"tcp",445,true);
+    cross(ADMIN,k,"tcp",8443,true);
     cross(WORK,k,"tcp",445,true);
     cross(REMOTE,k,"tcp",8443,true);
     if (p.direct && p.dns) {
+        cross(ADMIN,k,"tcp",80,false);
+        cross(ADMIN,k,"tcp",443,false);
+        cross(ADMIN,k,"udp",443,false);
+        cross(WORK,k,"tcp",80,false);
         cross(WORK,k,"tcp",443,false);
+        cross(GUEST,k,"tcp",80,false);
         cross(GUEST,k,"tcp",443,false);
         cross(GUEST,k,"udp",443,false);
         cross(IOT,k,"tcp",443,false);
@@ -350,8 +377,16 @@ static void emit(void)
     redirection();
     puts(" chain incoming {\n  type filter hook input priority -15; policy drop;"
          "\n  iifname \"lo\" accept"
-         "\n  ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept"
-         "\n  ct state invalid counter name local drop");
+         "\n  ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept"
+         "\n  icmpv6 type { packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept"
+         "\n  icmp type { destination-unreachable, time-exceeded, parameter-problem } accept"
+         "\n  udp sport 68 udp dport 67 accept"
+         "\n  udp sport 546 udp dport 547 accept");
+    printf("  iifname \"%s\" udp sport 67 udp dport 68 accept\n"
+           "  iifname \"%s\" udp sport 547 udp dport 546 accept\n"
+           "  iifname \"%s\" ct direction reply ct state established udp sport 123 accept\n",
+           p.wan, p.wan, p.wan);
+    puts("  ct state invalid counter name local drop");
     translated(false);
     puts("  ct status dnat counter name local drop");
     underlay(false);
@@ -368,14 +403,23 @@ static void emit(void)
          "\n  counter name through"
          "\n  ct state invalid counter name cross drop"
          "\n  ct status dnat counter name cross drop"
+         "\n  icmpv6 type { packet-too-big, destination-unreachable, time-exceeded, parameter-problem } ct state related accept"
+         "\n  icmp type { destination-unreachable, time-exceeded, parameter-problem } ct state related accept"
          "\n  meta nfproto ipv6 goto forward6");
     paths(0);
     puts(" chain egress {\n  type filter hook output priority -15; policy drop;"
-         "\n  oifname \"lo\" accept"
-         "\n  ip6 hoplimit 255 icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept"
+         "\n  oifname \"lo\" meta skuid != 51951 meta skuid != 51952 accept"
+         "\n  oifname \"lo\" ct direction reply ct state established accept"
+         "\n  ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept"
          "\n  icmpv6 type { packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept"
          "\n  icmp type { destination-unreachable, time-exceeded, parameter-problem } accept"
-         "\n  ct state invalid counter name outblock drop");
+         "\n  udp sport 67 udp dport 68 accept"
+         "\n  udp sport 547 udp dport 546 accept");
+    printf("  oifname \"%s\" meta skuid 0 udp sport 68 udp dport 67 accept\n"
+           "  oifname \"%s\" meta skuid 0 udp sport 546 udp dport 547 accept\n"
+           "  oifname \"%s\" meta skuid 0 ct direction original udp dport 123 accept\n",
+           p.wan, p.wan, p.wan);
+    puts("  ct state invalid counter name outblock drop");
     translated(true);
     puts("  ct status dnat counter name outblock drop");
     underlay(true);

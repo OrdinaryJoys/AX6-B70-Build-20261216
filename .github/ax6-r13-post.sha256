@@ -13,6 +13,8 @@ cc14bbb5f2e9edff41609452a0a3aef17ce4101d57a31ab579423a8d685454f7  docs/AX6_ROOT_
 91a38a53203933b4cecb6731df6e9f094174e87980bc108fdd0f18ee6fe8b663  docs/AX6_RPCD_JOURNAL_RECOVERY_2026-10-20.md
 dad4b748dadec8b8cbc250f3cd77430aff67a96b5a498ea840428ce285527876  docs/AX6_RPCD_PUBLICATION_2026-10-21.md
 808e1bbb9d5debf2a2e20ba0da7a8d3314952160513e6bb9873bb532f334b788  docs/AX6_RPCD_STORAGE_PATHS_2026-10-20.md
+63afcbd6ab8d201c7f58c678a7453ad0fff2f0ca7f1e65fdd905f81afbab790f  feeds/luci/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/forwards.js
+9267d1f097b6eb902b1829ef53783d34be8156199e002f4e281a4e565c9fcafd  feeds/luci/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/rules.js
 b6eaa0c636a083b6a6d25aef86960586023c4c00913639ad3fccd8e57ac757f6  feeds/packages/lang/ruby/Makefile
 7a0a5fe11b77618f7db06737ffe44c47ddea40646af61962b6717a5ba2ada15c  feeds/packages/libs/glib2/Makefile
 6b4147a507a3c1049b230dd16385be0b3b6e2067f6e2569bc61e5129531e693e  feeds/packages/net/miniupnpd/patches/910-release-version.patch
@@ -155,10 +157,12 @@ e924566e22f5c411110bb34b663ffaa67332c072cf18e8536567cf7212caa8e4  package/libs/o
 b0d00a92ea689c2a240320a7766f8c8df62a18edb3c74e7bbbfe4e2bc7d6b6d6  package/libs/ustream-ssl/Makefile
 25cbd4a4add532a70e8dda13cd7b28bb331663614dd752f5aacf3c5d421d0c39  package/libs/ustream-ssl/patches/001-ustream-ssl-stop-connect-attempts-after-the-stream-w.patch
 50b4beda1d15307a7efeb99d328c02ed26487f0e8b2941637b72ebfcc0599536  package/libs/ustream-ssl/patches/002-ustream-ssl-do-not-send-pending-data-to-a-peer-rejec.patch
+0fbb671390eb911b66da0c76b97ee4cf643140d19ea86ded68818a4274e32f8e  package/network/config/firewall4/Makefile
 e408f4c771fc47395052af7bab163429402e903dfc8c1e2389fba38ad4633031  package/network/config/firewall4/patches/001-firewall4-add-support-for-fullcone-nat.patch
 ae4c2be898a56724fd75691d493cf993fb0097f10916bf0fc2bdf53be9e481c9  package/network/config/firewall4/patches/002-fw4-keep-active-rules-on-render-failure.patch
 a08791417f3535515642f4ed2b0864fbbdbdd650e0e16fa25a239a38e287fde2  package/network/config/firewall4/patches/003-fw4-publish-state-after-commit.patch
 140fab5921f44a2a0e36754e36fb0ef3fe1b550c9e878c545e4ac181ce09d564  package/network/config/firewall4/patches/004-fw4-reload-force-ubus.patch
+7f9a359642f20ff1daecce2cb5874eac99c542dbd4c58341b730a67c9a2c3925  package/network/config/firewall4/patches/005-fw4-keep-established-state-matching-live-on-restart.patch
 4bd960dbae19c1fffcfde641d533a61ae0f295859bc8f30a5a9b7d000e573a32  package/network/config/netifd/Makefile
 3361874fbb6eede803f529bcdc81975bc44f985af83ef37474d2a564dbc29b95  package/network/config/netifd/patches/100-625425e.patch
 2c43aebcd5cd44ae917f506c1a1e6bccec419aff66e9852c14e55f7c9bf985d4  package/network/config/netifd/patches/101-a8b101f.patch
@@ -331,7 +335,7 @@ d3339c2720b97a55160676f9f236acf4d463d7c3afdfcf4f4a64f8e7569e47a9  package/qca-ns
 2eb9c57e78b3893a024dff0cd4ec68e811e3116069d128669963ed9e2ae04d8c  package/qca-nss/qca-nss-drv/patches/057-nss-status-contiguous-bound.patch
 ee1832cbd8261bf96084a45adfc5d3c433d692b7acf980df90994bd1d03da920  package/qca-nss/qca-nss-drv/patches/058-wifili-peer-stats-actual-length.patch
 af2b27f4e8b659f0a189abf9ef739319f162c947a6b394fa3c917b1558803aae  package/qca-nss/qca-nss-drv/patches/059-ipq807x-disable-core1-idle-freq-stats.patch
-a638489bbdd778907d2b22a5a04119becb1509607004605b653fbcd3c70b9bd2  package/qca-nss/qca-nss-ecm/Makefile
+4f2e5cdc6052b50f50621fc4a3a9e3f86aed3ce1631c5d10f8f687d0a1604319  package/qca-nss/qca-nss-ecm/Makefile
 2438ccfa97b0fa4e6f3cb333de8d0c8fcb05c46b6bcfdca93f4f75ae390920d9  package/qca-nss/qca-nss-ecm/files/disable_offloads.hotplug
 055e4f85038ff06f449a9512eaf8d14f6e8bfea2c92a0a38a964a5a2e433eb69  package/qca-nss/qca-nss-ecm/files/disable_offloads.sh
 cca022073780e5581a3c85cb2e17ca88c6d7f16ba382c57af9ea0b5194a050e2  package/qca-nss/qca-nss-ecm/files/qca-nss-ecm.init
@@ -341,7 +345,7 @@ d723458c76a5d2460b48a6609c30ae4c5ef892d97bd0a9c09f47440cd41519e9  package/qca-ns
 52346dd0808f09c254710db8cc7772dd96440428d627bd2c15a3fb62fbcaac4b  package/qca-nss/qca-nss-ecm/patches/029-denied-ports-publish-bounded-rcu-snapshots.patch
 53ee55a79f14ca102b6febd6674bd730183bab6882d0d7788e56c02e27338d3f  package/qca-nss/qca-nss-ecm/patches/030-ecm-ported-udp-require-seen-reply-and-nat66-early-reject.patch
 b3081399dd0130aa4eb89ad41ac5f513086af410508c0311efdae6ece6cf7f19  package/qca-nss/qca-nss-ecm/patches/031-ecm-nss-stats-sync-period-3s.patch
-a811199dcccd14e5739d02a5c83495cdab7e350fd76767fcfa413181e11a10c0  package/qca-nss/qca-nss-ecm/patches/032-ecm-ax6-guard-boot-fence-and-observed-retire.patch
+05da7bf9af4b177bf94e2abe735dceca0337976049476d1628eb3ca7b6be06fd  package/qca-nss/qca-nss-ecm/patches/032-ecm-ax6-guard-boot-fence-and-observed-retire.patch
 449132502ad5a8793dc91563903338f2df45eb5fead4064a1f4ddc6299c1d5c2  package/qca-nss/qca-nss-ecm/tests/test-disable-offloads.sh
 f84b19053a764d020bf2be0c3a73d4ab5d8c4572351634181aec808d23016008  package/qca-nss/qca-ssdk/Makefile
 ddb52cdf907a45761b7c3e394db4c29eeae5d268f3e00ed86e3eabf6fd641055  package/qca-nss/qca-ssdk/patches/009-feature-nss-dp-netdev-mac-sync.patch
@@ -401,7 +405,7 @@ f39dc99d21e50f33b0122c329381abed1fc17e81c74127c2604fe9ff50ef6b04  package/system
 3fa771b971f7854e1ae3eca4e429138a7fea5a91c7c0c79bbd5815d5c9944e41  package/system/rpcd/provenance.json
 e225e9823b91b60023cc7389a1b5ae5839b15b613140e8eb2e198769b812922d  package/system/ubus/Makefile
 73e0a27f17147a86317a2f7fc10c527ea16ff0ee1bdf593f4dcb46779ebdf0db  package/utils/busybox/Config-defaults.in
-2462a0fb156a79d910fbe64fe4f1e749c2108cce6d6d539ed6815a5ef3c74272  package/utils/busybox/Makefile
+8502903c7f48122bf108d80c8019002d777ef87c8b444d2d759f0b0d7353fe54  package/utils/busybox/Makefile
 217123407111b8ce154e63380bb175b8036a1f7c8545f2debf4f14827946803b  package/utils/busybox/files/busybox-history-file.sh
 763ef8da78a892143f1b4ceb2011c6887d6fbe72c0b1616fa9a07a2aeb928ea4  package/utils/busybox/patches/010-udhcpc-ensure-packet.data.cookie-exists-before-we-acce.patch
 a99bc306718cf71567202e0319e1d7d13bcc0ed43457d493191f0a61f40d7477  package/utils/busybox/patches/011-udhcpc-6-check-minimum-packet-size-after-reducing-it-to.patch

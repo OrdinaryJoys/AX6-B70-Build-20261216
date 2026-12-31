@@ -844,7 +844,15 @@ if uci -q get openclash.config >/dev/null 2>&1; then
                     warn "OpenClash: Firewall Redirect mode still has a dnsmasq redirect to ${dns_port}"
                 ;;
             0)
-                ok "OpenClash: DNS hijacking is disabled"
+                guard_mode=$(uci -q get openclash.config.ax6_guard_mode 2>/dev/null || true)
+                case "$guard_mode" in
+                    proxy|redirect)
+                        ok "OpenClash: Guard V2 protected DNS mode active (${guard_mode}; core DNS 127.0.0.1:${dns_port}, dnsmasq untouched)"
+                        ;;
+                    *)
+                        ok "OpenClash: DNS hijacking is disabled"
+                        ;;
+                esac
                 echo "$dns_server" | grep -q "127.0.0.1#${dns_port}" &&
                     warn "OpenClash: DNS hijacking is disabled but dnsmasq still redirects to ${dns_port}"
                 ;;

@@ -178,8 +178,8 @@ ax6_timer_wait()
    start=${start%.*}${start#*.}
    finish=${finish%.*}${finish#*.}
    case "$start:$finish" in ''|:*|*:|*[!0-9:]*) return 1 ;; esac
-   start=${start#0}
-   finish=${finish#0}
+   while [ "${start#0}" != "$start" ] && [ -n "${start#0}" ]; do start=${start#0}; done
+   while [ "${finish#0}" != "$finish" ] && [ -n "${finish#0}" ]; do finish=${finish#0}; done
    [ "$((finish - start))" -ge "$(($1 * 100 - 2))" ]
 }
 

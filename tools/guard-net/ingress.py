@@ -145,12 +145,16 @@ def coherent(rows,mode):
     def chain(name,typ,hook,prio,policy):
         require(chains[name]==dict(family='inet',table=TABLE,name=name,
                 type=typ,hook=hook,prio=prio,policy=policy))
-    def single(name,typ):
+    def members(name,typ):
         obj=sets[name]
-        item,=obj['elem']
-        require(obj==dict(family='inet',table=TABLE,name=name,type=typ,elem=[item])
-                and set(item)=={'concat'} and len(item['concat'])==len(typ))
-        return item['concat']
+        elems=obj['elem']
+        require(obj==dict(family='inet',table=TABLE,name=name,type=typ,elem=elems)
+                and type(elems) is list and 1<=len(elems)<=128
+                and all(type(item) is dict and set(item)=={'concat'} and len(item['concat'])==len(typ) for item in elems))
+        return [item['concat'] for item in elems]
+    def valid_iface(dev):
+        return (type(dev) is str and dev!='lo' and not dev.endswith('.') and '..' not in dev
+                and bool(re.fullmatch('[a-z][a-z0-9_.-]{0,14}',dev)))
     chain('incoming','filter','input',-15,'drop')
     chain('egress','filter','output',-15,'drop')
     require(('intercept' in chains)==redirect and ('work_ports' in sets)!=redirect)
@@ -173,20 +177,24 @@ def coherent(rows,mode):
     for af,proto in ((4,'ip'),(6,'ip6')):
         key='ipv%d_addr'%af
         src,dst='s%d_work'%af,'d%d_work'%af
-        dev,mac,local=single(src,['ifname','ether_addr',key])
-        require(single(dst,['ifname',key])==[dev,local])
-        addr(local,af)
-        require(re.fullmatch('[a-z][a-z0-9_-]{0,14}',dev) and dev!='lo' and
-                re.fullmatch('[a-f0-9]{2}(:[a-f0-9]{2}){5}',mac)
-                and not int(mac[:2],16)&1 and mac!='00:00:00:00:00:00')
-        source=match({'concat':[meta('iifname'),payload('ether','saddr'),payload(proto,'saddr')]},'@'+src)
-        target=match({'concat':[meta('oifname'),payload(proto,'daddr')]},'@'+dst)
+        src_items=members(src,['ifname','ether_addr',key])
+        dst_items=members(dst,['ifname',key])
+        require([(d,ip) for d,_,ip in src_items]==dst_items)
         e,=[x for x in out if len(x)==6 and
             x[1].get('match',{}).get('left')==payload(proto,'daddr')]
         wan=e[0]['match']['right']
         remote=addr(e[1]['match']['right'],af)
-        require(re.fullmatch('[a-z][a-z0-9_-]{0,14}',wan) and wan not in (dev,'lo') and local!=remote)
-        seen.add((wan,dev,mac))
+        require(valid_iface(wan))
+        identities=[]
+        for dev,mac,local in src_items:
+            addr(local,af)
+            require(valid_iface(dev) and wan!=dev and local!=remote and
+                    re.fullmatch('[a-f0-9]{2}(:[a-f0-9]{2}){5}',mac)
+                    and not int(mac[:2],16)&1 and mac!='00:00:00:00:00:00')
+            identities.append((dev,mac))
+        seen.add((wan,tuple(identities)))
+        source=match({'concat':[meta('iifname'),payload('ether','saddr'),payload(proto,'saddr')]},'@'+src)
+        target=match({'concat':[meta('oifname'),payload(proto,'daddr')]},'@'+dst)
         peer=match(payload(proto,'daddr'),remote)
         dest=match(payload('tcp','dport'),443)
         require(e==[match(meta('oifname'),wan),peer,relay,original,dest,accept])

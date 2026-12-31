@@ -57,6 +57,21 @@ write_state() {
 		mv "$tmp" "$STATE_FILE"
 }
 
+openclash_guard_v2_dns() {
+	[ "$(uci -q get openclash.config.enable 2>/dev/null)" = 1 ] || return 1
+	redirect="$(uci -q get openclash.config.enable_redirect_dns 2>/dev/null || true)"
+	[ "$redirect" = 0 ] || return 1
+	guard_mode="$(uci -q get openclash.config.ax6_guard_mode 2>/dev/null || true)"
+	case "$guard_mode" in
+		proxy|redirect) ;;
+		*) return 1 ;;
+	esac
+	DNS_PORT="$(uci -q get openclash.config.dns_port 2>/dev/null || true)"
+	[ -n "$DNS_PORT" ] || DNS_PORT=7874
+	valid_port "$DNS_PORT" || return 1
+	return 0
+}
+
 openclash_dns_owner() {
 	[ "$(uci -q get openclash.config.enable 2>/dev/null)" = 1 ] || return 1
 	redirect="$(uci -q get openclash.config.enable_redirect_dns 2>/dev/null || true)"
@@ -192,7 +207,7 @@ mode=once
 case "${1:-}" in
 	''|--once) mode=once ;;
 	--probe)
-		openclash_dns_owner && probe_dns
+		{ openclash_dns_owner || openclash_guard_v2_dns; } && probe_dns
 		exit $?
 		;;
 	--daemon) mode=daemon ;;

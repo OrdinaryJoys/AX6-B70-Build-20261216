@@ -1,7 +1,7 @@
 {
   "luasrc/controller/openclash.lua": [
     "012a3c2b24bdfd2a063bc92341fe721dbc16ef72f0d0427ded379d5daab21219",
-    "a7163e000a25d7b3fe00ddcd9b57ac981bf0b147177c3668f0a0e24054d47c98",
+    "bcc8f2eb35ee2b93bf1e7ed9dd7c51eed27e80402d826816da9f96452a523f05",
     420
   ],
   "luasrc/model/cbi/openclash/config-subscribe.lua": [
@@ -36,7 +36,7 @@
   ],
   "root/etc/init.d/openclash": [
     "cd08b5f7fcdbf599b7d815e3895cc78627a7461e5611a3f9817984f88d829219",
-    "d74e07a8dc0a8d1f951336f554349cf6de83bbea2aecbd8e77ce57b20e3c6cdf",
+    "bdb2d5a28a840354c4079558e5d1267c49e9d98936a65fea0d5ccf95040a072b",
     493
   ],
   "root/usr/share/openclash/YAML.rb": [
@@ -46,7 +46,7 @@
   ],
   "root/usr/share/openclash/ax6-stage.rb": [
     null,
-    "3303bcc381cc407771aaba57911edf27502dbe9071fb0d1743da2e9088e55248",
+    "c9783558cff37a505d58458c7f09dcb12ee39d9195669ee815a85ebd72863d2a",
     493
   ],
   "root/usr/share/openclash/openclash.sh": [
@@ -76,7 +76,7 @@
   ],
   "root/usr/share/openclash/openclash_watchdog.sh": [
     "6849c92c6c8251addb5eea09a82aab24dcec674b6af26adbf48b1a8064b60be1",
-    "868605b7029dc78079a696488f3b44f1eda4a96e558dbbc83d171ba5f0bad1c2",
+    "e1c6b83a609dabf50538ec7d9efa719dd327cd02705a48a299223ce5452423dc",
     493
   ],
   "root/usr/share/openclash/yml_change.sh": [

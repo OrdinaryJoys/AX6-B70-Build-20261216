@@ -217,7 +217,16 @@ validate_plan() {
             count=$((count+1))
         done
     } < "$work/plan"
-    [[ $count == 200 && $(digest "$tmp/paths") == e7d4ae0ecac80373d5e0e5e0ea4f562cdd57dd6bd73855479a4a7d3f18af3128 ]] || die 'unexpected inventory'
+    local expected_count=200 expected_inventory=e7d4ae0ecac80373d5e0e5e0ea4f562cdd57dd6bd73855479a4a7d3f18af3128
+    if [[ -f /rom/etc/ax6-openclash-inventory.sha256 && ! -L /rom/etc/ax6-openclash-inventory.sha256 ]]; then
+        regular /rom/etc/ax6-openclash-inventory.sha256 || die 'inventory pin'
+        local inv_count inv_sha inv_extra
+        read -r inv_count inv_sha inv_extra < /rom/etc/ax6-openclash-inventory.sha256 || die 'inventory pin'
+        [[ -z $inv_extra && $inv_count =~ ^[1-9][0-9]{1,3}$ && $inv_sha =~ ^[0-9a-f]{64}$ ]] || die 'inventory pin'
+        expected_count=$inv_count
+        expected_inventory=$inv_sha
+    fi
+    [[ $count == "$expected_count" && $(digest "$tmp/paths") == "$expected_inventory" ]] || die 'unexpected inventory'
     sort -u "$tmp/paths" > "$tmp/sorted"
     cmp -s "$tmp/paths" "$tmp/sorted" || die 'inventory order'
     regular "$work/old.ipk" && [[ $(digest "$work/old.ipk") == "$oldsha" ]] || die 'rollback package'

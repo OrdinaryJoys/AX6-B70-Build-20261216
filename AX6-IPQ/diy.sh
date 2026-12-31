@@ -119,7 +119,7 @@ if grep -q '^CONFIG_PACKAGE_zerotier=y' .config 2>/dev/null; then
     printf '%s  %s\n' "$4" "$target" | sha256sum -c -
     [ -x "$target" ] || exit 2
   }
-  install_zt_service etc/init.d/zerotier package-patches/zerotier/ax6-zerotier.init 689a554cfab9d634e1bf968deae76828d9d94b84abe0ba979317656ad4e57d4a 415b5554aa88fbd1279ad16ef2059fe2a3bda557b652f9aa001d419de413098a
+  install_zt_service etc/init.d/zerotier package-patches/zerotier/ax6-zerotier.init 689a554cfab9d634e1bf968deae76828d9d94b84abe0ba979317656ad4e57d4a 933dfc7dc61744a7fb71d10506324a269d24916f90cbb6f90e7ac54cd9204e28
   install_zt_service usr/bin/zerotier-fw4 files/usr/bin/zerotier-fw4 43ff33155bd2dec0635ca7ac2fb71c16de1896c84d4c29e330e475a8b7308126 cdcf00fa78015462dcc222ddf7f94a959976e6c9153eb18fab20ad6fa3f9c809
   cp "$zt_file" "$ZEROTIER_PACKAGE/patches/$zt_patch"
   echo "[diy.sh] Locked ZeroTier TAP address rollover and cache refresh"
@@ -475,6 +475,21 @@ printf '%s  %s\n' f7f03051c66f60bd587d14e0c04b6b31410fd08b5c3f157a220a430ba91677
 patch -f -F0 -p1 < "$glib_fix"
 chmod 0644 "$glib_make"
 printf '%s  %s\n' 7a0a5fe11b77618f7db06737ffe44c47ddea40646af61962b6717a5ba2ada15c "$glib_make" | sha256sum -c -
+
+# LuCI luci-app-firewall: backport upstream openwrt/luci@1d5ca2b3b3 Stored XSS fix
+# escaping DHCP client hostnames with '%h'.format(name) in firewall rule tooltips.
+luci_fw_forwards=feeds/luci/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/forwards.js
+luci_fw_rules=feeds/luci/applications/luci-app-firewall/htdocs/luci-static/resources/view/firewall/rules.js
+luci_fw_fix="$SCRIPT_DIR/package-patches/luci-app-firewall/001-escape-host-names-in-rule-tooltips.patch"
+test -f "$luci_fw_forwards" && test ! -L "$luci_fw_forwards" || exit 1
+test -f "$luci_fw_rules" && test ! -L "$luci_fw_rules" || exit 1
+printf '%s  %s\n' 88f3d0007f7f8a4a30d041f4d6abcd37b45bb900cd6c940d475043e8063352e8 "$luci_fw_fix" | sha256sum -c -
+printf '%s  %s\n' 7155e8ae2a8f3b0981574ab8e2d5c40e0b9e2552e0b2e3449b0453b332fbe0fa "$luci_fw_forwards" | sha256sum -c -
+printf '%s  %s\n' 4c91d8d38913ac9464076061679d7eed13f6a9d78a6bb818ffc27d409dd6767e "$luci_fw_rules" | sha256sum -c -
+patch -f -F0 -p1 < "$luci_fw_fix"
+chmod 0644 "$luci_fw_forwards" "$luci_fw_rules"
+printf '%s  %s\n' 63afcbd6ab8d201c7f58c678a7453ad0fff2f0ca7f1e65fdd905f81afbab790f "$luci_fw_forwards" | sha256sum -c -
+printf '%s  %s\n' 9267d1f097b6eb902b1829ef53783d34be8156199e002f4e281a4e565c9fcafd "$luci_fw_rules" | sha256sum -c -
 
 # Stage after all pinned upstream and local OpenClash transformations.
 # Fail if any reviewed preimage changed. Never silently switch an upstream core.

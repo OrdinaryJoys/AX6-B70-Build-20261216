@@ -66,7 +66,7 @@ def encode(obj):
     return (json.dumps(obj,sort_keys=True,separators=(',',':'))+'\n').encode()
 
 
-def run(*argv, body=b'', timeout=.35, pass_fds=()):
+def run(*argv, body=b'', timeout=1.5, pass_fds=()):
     return subprocess.run(argv,input=body,pass_fds=pass_fds,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                           check=True,timeout=timeout,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'}).stdout
 
@@ -95,7 +95,7 @@ def lock(name):
     try:
         st=os.fstat(fd)
         require(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and not st.st_uid and not st.st_mode & 0o077)
-        end=lease.boottime()+1
+        end=lease.boottime()+5
         while True:
             try:
                 fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -167,7 +167,8 @@ def close():
         try:
             run(NFT,'-f','-',body=FENCE)
         finally:
-            run(NFT,'-f','-',body=lease.CLOSE)
+            if ('inet',LEASE) in tables():
+                run(NFT,'-f','-',body=lease.CLOSE)
         raise
 
 
@@ -389,7 +390,7 @@ def config_hash(path=None):
             # Pass one already-checked file as stdin, no path or credentials.
             result=subprocess.run(['/usr/bin/openssl','dgst','-sha256','-binary'],
                 stdin=f,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
-                check=True,timeout=.35,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'})
+                check=True,timeout=1.5,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'})
             require(not result.stderr and len(result.stdout)==32 and f.tell()==remaining)
             value=result.stdout.hex()
         else:

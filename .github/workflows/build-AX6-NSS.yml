@@ -1447,6 +1447,15 @@ jobs:
           python3 .github/scripts/ax6-uhttpd-acl.py check image-verify/uhttpd-acl.json
           unsquashfs -cat "$rootfs" usr/share/firewall4/main.uc > image-verify/main.uc
           cmp AX6-IPQ/files/usr/share/firewall4/main.uc image-verify/main.uc
+          unsquashfs -cat "$rootfs" usr/share/firewall4/templates/ruleset.uc > image-verify/ruleset.uc
+          grep -Fq 'ct state established,related accept' image-verify/ruleset.uc
+          ! grep -Fq 'ct state vmap' image-verify/ruleset.uc
+          unsquashfs -cat "$rootfs" www/luci-static/resources/view/firewall/forwards.js > image-verify/luci-fw-forwards.js
+          unsquashfs -cat "$rootfs" www/luci-static/resources/view/firewall/rules.js > image-verify/luci-fw-rules.js
+          grep -Fq "'%h'.format(name)" image-verify/luci-fw-forwards.js
+          grep -Fq "'%h'.format(name)" image-verify/luci-fw-rules.js
+          ! grep -Eq 'hint:[[:space:]]*hosts\[v\.val\]' image-verify/luci-fw-forwards.js
+          ! grep -Eq 'hint:[[:space:]]*hosts\[v\.val\]' image-verify/luci-fw-rules.js
           unsquashfs -cat "$rootfs" usr/share/openclash/openclash_history_get.sh > image-verify/openclash-history
           python3 .github/scripts/inject-openclash-history-lock.py check image-verify/openclash-history
           workers=image-verify/openclash-workers

@@ -190,7 +190,7 @@ start_service() {
 		if [ "${copy_config_path}" -eq 1 ]; then
 			cp -r "${config_path}" "${CONFIG_PATH}" || exit 1
 		else
-			ln -s "${config_path}" "${CONFIG_PATH}" || exit 1
+			ln -sfn "${config_path}" "${CONFIG_PATH}" || exit 1
 		fi
 	fi
 

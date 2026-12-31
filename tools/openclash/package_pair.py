@@ -111,7 +111,7 @@ def build(old, new, before, after, output):
     require(all(a[n] == b[n] for n in GUARDS), 'guard change needs firmware review')
     first, second = ipk(a, before), ipk(b, after)
     size = sum(max(len(a[k][1]), len(b[k][1])) for k in PATHS)
-    rows = [f'AX6-IPK-1 {before} {after} {digest(first)} {digest(second)} {size}']
+    rows = [f'AX6-IPK-NONROOT-2 {before} {after} {digest(first)} {digest(second)} {size}']
     for name in PATHS:
         mode, left = a[name]
         require(mode == b[name][0], 'mode change requires review')

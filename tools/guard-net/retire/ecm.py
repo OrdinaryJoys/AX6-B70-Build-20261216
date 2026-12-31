@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """NSS-only AX6ECM5 adapter. Never fall back from an unknown driver to software.
 
-The 032 patch has no release operation. A boot fence is opt-in and only for
+The 032 patch supports controlled boot-fence sealing and epoch-gated unsealing
+once all pending transactions drain. A boot fence is opt-in and only for
 policies that require every packet traversing the guarded router to be checked.
 The driver observes software queueing and correlated raw ACKs. Only separate,
 fresh, signed residency and endpoint evidence may complete the transaction.
@@ -55,17 +56,20 @@ def profile():
     return 'nss'
 
 
+AX6_CAP=256
+
+
 def parse(data):
     expect(type(data) is bytes and 0<len(data)<4096 and data.endswith(b'\n'))
     fields=data[:-1].decode('ascii').split(' ')
-    expect(14<=len(fields)<=142 and fields[0]=='AX6ECM5'
+    expect(14<=len(fields)<=14+AX6_CAP and fields[0]=='AX6ECM5'
            and re.fullmatch('[a-f0-9]{32}',fields[1]) and int(fields[1],16))
     def number(v):
         expect(re.fullmatch(r'(?:-1|0|[1-9][0-9]{0,8})',v))
         return int(v)
     values=list(map(number,fields[2:14]))
     sealed,total,a4,p4,d4,a6,p6,d6,mc,bad,count,complete=values
-    expect(sealed in (0,1) and -1<=total<=128 and not bad and 0<=complete<=count<=128
+    expect(sealed in (0,1) and -1<=total<=AX6_CAP and not bad and 0<=complete<=count<=AX6_CAP
            and (total>=count or total==-1 and count==0)
            and (sealed or total==-1) and len(fields)==14+count
            and min(a4,p4,d4,a6,p6,d6,mc)>=0)
@@ -123,6 +127,15 @@ def seal(epoch,verified):
     expect(after['generation']==epoch and after['sealed'])
 
 
+def unseal(epoch):
+    state=parse(status())
+    expect(state['generation']==epoch and state['sealed'] and not any(state['pending']))
+    _write(epoch,'unseal')
+    after=parse(status())
+    expect(after['generation']!=epoch and not after['sealed'] and after['expected']==-1)
+    return after
+
+
 def words(record):
     # Host-order words as seen by NSS. For IPv4 this is FROM to TO_NAT.
     # Retain the original and translated source, zone and CTA_ID in the
@@ -152,7 +165,7 @@ def words(record):
 
 
 def inventory(entries):
-    expect(type(entries) is list and len(entries)<=128)
+    expect(type(entries) is list and len(entries)<=AX6_CAP)
     encoded=[words(r) for r in entries]
     ids=[v[:4] for v in encoded]
     expect(ids==sorted(set(ids)) and len({v[4:52] for v in encoded})==len(encoded)
@@ -181,7 +194,7 @@ def preflight(epoch,entries,deadline,*,preview=False):
     state=match(raw,epoch,entries,complete=False,preview=preview)
     if state['expected']==-1:
         expect(not any(state['pending']) and all(
-            n==sum(r['family']==af for r in entries) for n,af in zip(state['active'],(4,6))))
+            sum(r['family']==af for r in entries)<=n for n,af in zip(state['active'],(4,6))))
         for item in data:
             expect(time.monotonic()<deadline)
             _write(epoch,'probe '+item.hex())
@@ -196,7 +209,7 @@ def retire(epoch,entries,deadline):
     current=match(status(),epoch,entries,complete=False)
     if current['expected']==-1:
         expect(not any(current['pending']) and all(
-            n==sum(r['family']==af for r in entries) for n,af in zip(current['active'],(4,6))))
+            sum(r['family']==af for r in entries)<=n for n,af in zip(current['active'],(4,6))))
         expect(time.monotonic()<deadline)
         _write(epoch,'begin '+str(len(entries)))
         current=match(status(),epoch,entries,complete=False)

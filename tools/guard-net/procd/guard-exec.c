@@ -172,6 +172,11 @@ int main(int argc, char **argv)
         "/etc/openclash/Country.mmdb:/etc/openclash/ASN.mmdb:"
         "/etc/openclash/rule_provider:/etc/openclash/proxy_provider:" BASE, 1)) return 80;
     int fd = open(core, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd >= 0 && fd < 3) {
+        int relocated = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        close(fd);
+        fd = relocated;
+    }
     if (!descriptor_ok(fd) || !pinned(fd) || !descriptor_ok(fd)) return 82;
     char *ver[] = {CORE, "-v", NULL};
     char *test[] = {CORE, "-t", "-d", BASE "/check", "-f", BASE "/check.yaml", NULL};

@@ -1,7 +1,9 @@
 require "yaml"
 f = ARGV.fetch(0)
-v = YAML.load_file(f)
-raise unless v.is_a?(Hash) && v["dns"].is_a?(Hash)
+v = YAML.safe_load(File.read(f), aliases: true)
+raise unless v.is_a?(Hash)
+v["dns"] = {} if v["dns"].nil?
+raise unless v["dns"].is_a?(Hash)
 groups = v.fetch("proxy-groups", [])
 raise unless groups.is_a?(Array) && groups.all? { |g| g.is_a?(Hash) }
 

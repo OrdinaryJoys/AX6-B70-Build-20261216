@@ -15,18 +15,18 @@ import candidate as r5
 import check as host
 from candidate import checked, direct, identity, inventory, require
 
-SOURCE = 'b181e467d8031d96b0b9a27d99bda5dd988dd3bf'
-LOCK = 'a05f4e1a5f09667219df745a3ecbba4508a8598d8b62aa2ccee0a3855ab7ea01'
-MANIFEST = '49a8866c12d07fbe5c0b6cdd0da269dc4fe3084f34cf381a6f03201a0c7d0b6a'
+SOURCE = '918bb0dfc0ff5050a7abeed68552ffb0c8188490'
+LOCK = '4078f9eb66ff0e1081873f167c109a30cda7a92a78064fbfc04a54fd92df525a'
+MANIFEST = 'bdf3cd057fde1841e8d45c644a424d88b83c6ee6afc659f2865fbed2565e88f4'
 ECM = 'qca-nss-ecm'
 PATCH = '032-ecm-ax6-guard-boot-fence-and-observed-retire.patch'
-ECM_TREE = '9e0ad90438aa6900c61e73e0ae2e7fb33f9a541b9d9cb07491a0af3708521934'
+ECM_TREE = '6c995e915c29974e60af3e8c4573e960596fe297a909455a4f6a3a90a2e066cc'
 # Full Git content + executable bit for all five package trees (172 files).
 SOURCES = {
     'qca-nss-clients': '34753dea245c6fe05220d0caf85e68ae77d9a66052fd37eb291f2a784deed153',
     'qca-nss-dp': '696da0f8c32d87dcc0736aded9811ac0968bce44ed8bf7add0d4ce184358650f',
     'qca-nss-drv': '418f823b4de923e7238869a3dc92efe4529ae2ba063edc95760678b48f1935ca',
-    ECM: '4a24f4e877c076f000119b3eb8364f848ca6464a26ae51950208b6facfc4fd83',
+    ECM: 'c1b0a76b343b2d121b0116199ab671c1ad9707764d6fe1c2bac255904e12e3fd',
     'qca-ssdk': '2af7683c53bea31aca8d1432943bea264a00f21609300381792f0b6651f7fed3',
 }
 
@@ -57,8 +57,8 @@ def package_digest(rows):
 
 def contract(source, c, frozen):
     locks = dict(frozen['locks'], SOURCE_COMMIT=SOURCE, SOURCE_PATCHSET_MANIFEST_SHA256=MANIFEST,
-                 SOURCE_QCA_NSS_ECM_PKG_RELEASE='21')
-    packages = {**frozen['packages'], ECM: '21'}
+                 SOURCE_QCA_NSS_ECM_PKG_RELEASE='22')
+    packages = {**frozen['packages'], ECM: '22'}
     require(set(packages) == set(SOURCES), 'package coverage')
     pins = {**frozen['source'], **c['additional_rules']}
     for name in set(c['changed']) & set(pins):

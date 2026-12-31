@@ -187,22 +187,31 @@ inspect() {
         printf 'v1 %s %s %s\n' "$tx" "$plan_sha" "$keep_sha" | bb cmp -s - "$work/receipt.bound"
         bound=1
     fi
+    local expected_count=200
+    if [[ -f /rom/etc/ax6-openclash-inventory.sha256 && ! -L /rom/etc/ax6-openclash-inventory.sha256 ]]; then
+        regular /rom/etc/ax6-openclash-inventory.sha256 256 public || return 1
+        local inv_count inv_sha inv_extra
+        read -r inv_count inv_sha inv_extra < /rom/etc/ax6-openclash-inventory.sha256 || return 1
+        [[ -z $inv_extra && $inv_count =~ ^[1-9][0-9]{1,3}$ && $inv_sha =~ $sha ]] || return 1
+        expected_count=$inv_count
+        inventory=$inv_sha
+    fi
     {
         read -r schema before after old_ipk new_ipk footprint rest
-        [[ $schema == AX6-IPK-1 && $before == "$prior" && $after == "$next" && $old_ipk =~ $sha && $new_ipk =~ $sha && $footprint =~ ^[1-9][0-9]{0,7}$ ]]
+        [[ $schema == AX6-IPK-NONROOT-2 && $before == "$prior" && $after == "$next" && $old_ipk =~ $sha && $new_ipk =~ $sha && $footprint =~ ^[1-9][0-9]{0,7}$ ]]
         bb awk -v a="$before" -v b="$after" 'BEGIN {
             split(a,x,"[.]"); split(b,y,"[.]")
             for(i=1; i<=3; i++) if(x[i]+0!=y[i]+0) exit !(x[i]+0<y[i]+0)
             exit 1
         }'
-        plan+=("AX6-IPK-1 $before $after $old_ipk $new_ipk $footprint")
+        plan+=("AX6-IPK-NONROOT-2 $before $after $old_ipk $new_ipk $footprint")
         while read -r kind mode old new file rest; do
             [[ $old =~ $sha && $new =~ $sha && $mode =~ ^(644|755)$ && $file =~ ^/[A-Za-z0-9_./+@-]+$ ]]
             plan+=("$kind $mode $old $new $file")
             paths+=("$file")
         done
     } < "$work/plan"
-    [[ ${#paths[@]} == 200 && $(printf '%s\n' "${paths[@]}" | hash) == "$inventory" ]]
+    [[ ${#paths[@]} == "$expected_count" && $(printf '%s\n' "${paths[@]}" | hash) == "$inventory" ]]
     printf '%s\n' "${plan[@]}" | bb cmp -s - "$work/plan"
     # Only inspect the full, fixed, signed inventory, never arbitrary paths.
     for file in "${paths[@]}"; do
@@ -288,7 +297,7 @@ inspect() {
         [[ $actual == "${expected%$'\n'}" ]] || drift=1
     fi
     entries=("$work"/*)
-    [[ ${#entries[@]} == "$((saved+bound))" && ${#files[@]} == 174 && $i == 26 ]]
+    [[ ${#entries[@]} == "$((saved+bound))" && $(( ${#files[@]} + i )) == "$expected_count" ]]
     printf '%s\n' "${records[@]}" | bb cmp -s - "$work/keep"
     actual=$(bb ls -ldn "${files[@]}" | bb awk '
         $2!=1 || $3!=0 || $4!=0 {exit 1}

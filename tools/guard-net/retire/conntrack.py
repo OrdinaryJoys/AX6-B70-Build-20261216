@@ -109,7 +109,7 @@ def affected(entries,denied):
 def supplemental(flows,rows,denied):
     # Non-accelerated conntracks have no ECM serial. A private ordinal is
     # used only to reuse wire validation. These rows never enter the driver.
-    require(type(rows) is list and len(rows)<=128)
+    require(type(rows) is list and len(rows)<=256)
     result=[]
     for i,row in enumerate(rows,1):
         require(type(row) is dict and 'serial' not in row)
