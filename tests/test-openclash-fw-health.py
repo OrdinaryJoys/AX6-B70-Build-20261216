@@ -648,9 +648,10 @@ sys.exit((p/'event-fail').exists())
             self.no_reload()
 
     def test_actual_composed_init_contract_when_supplied(self):
-        if not os.environ.get('AX6_TEST_INIT'):
-            self.skipTest('actual init supplied in the separate upstream-composition CI step')
-        init = Path(os.environ['AX6_TEST_INIT']).read_text()
+        init_path = Path(os.environ.get('AX6_TEST_INIT') or (
+            ROOT / 'AX6-IPQ/openclash-v2/delta/root/etc/init.d/openclash'
+        ))
+        init = init_path.read_text()
         self.write('init', init)
         if '# AX6 Guard V2 native ingress' in init:
             # Only the test copy dispatches to the synthetic policy check.
@@ -883,14 +884,23 @@ sys.exit((p/'guard-fail').exists())
         self.no_reload()
 
     def test_real_flock_excludes_second_owner(self):
-        flock = shutil.which('flock', path=os.environ['PATH'])
-        if not flock:
-            self.skipTest('actual flock is validated on the Linux runner')
         import fcntl
+        flock = shutil.which('flock', path=os.environ['PATH'])
         self.broken()
         state = self.root / 'state'
         state.mkdir()
-        (self.bin / 'flock').unlink()
+        if flock:
+            (self.bin / 'flock').unlink()
+        else:
+            # On macOS hosts without util-linux flock, exercise real kernel fcntl.flock(2)
+            # across a separate child OS process so this test never silently skips.
+            self.script('flock', '''import fcntl, os, sys
+fd = int(sys.argv[2]) if sys.argv[1] == '-n' else int(sys.argv[1])
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(1)
+''')
         with (state / 'lock').open('w') as owner:
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.run_watch()

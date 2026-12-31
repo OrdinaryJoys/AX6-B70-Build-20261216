@@ -50,7 +50,7 @@ static int confine(void)
            prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0);
 }
 
-enum policy { SECRET, CONFIG, PUBLIC, DIRECTORY };
+enum policy { SECRET, CONFIG, PUBLIC, PUBLIC_NONEMPTY, DIRECTORY };
 enum state { OK, ABSENT, EXPOSED, UNSAFE, UNKNOWN };
 struct target { const char *key, *path; enum policy policy; };
 enum { CONFIG_INDEX, ROOT_INDEX, STATE_INDEX, REVIEW_INDEX, KEY_INDEX, CHANNEL_INDEX, PASSWORD_INDEX };
@@ -59,8 +59,8 @@ static const struct target rules[] = {
     [ROOT_INDEX] = {"storage", "etc/ax6-openclash-transaction", DIRECTORY},
     [STATE_INDEX] = {"journal", "etc/ax6-openclash-transaction/state", CONFIG},
     [REVIEW_INDEX] = {"review", "etc/ax6-openclash-transaction/review", DIRECTORY},
-    [KEY_INDEX] = {"publisher", "rom/etc/ax6-openclash-update.pub", PUBLIC},
-    [CHANNEL_INDEX] = {"channel", "rom/etc/ax6-openclash-channel", PUBLIC},
+    [KEY_INDEX] = {"publisher", "rom/etc/ax6-openclash-update.pub", PUBLIC_NONEMPTY},
+    [CHANNEL_INDEX] = {"channel", "rom/etc/ax6-openclash-channel", PUBLIC_NONEMPTY},
     [PASSWORD_INDEX] = {"password_db", "etc/shadow", SECRET},
     {"wireless", "etc/config/wireless", SECRET},
     {"zerotier", "etc/config/zerotier", SECRET},
@@ -88,7 +88,7 @@ static enum state inspect(const struct target *t)
     if (fd < 0) return UNKNOWN;
     for (;;) {
         if (fstat(fd, &st)) { close(fd); return UNKNOWN; }
-        if (!S_ISDIR(st.st_mode) || st.st_uid || (st.st_mode & 0022)) {
+        if (!S_ISDIR(st.st_mode) || st.st_uid || st.st_gid || (st.st_mode & 07022)) {
             close(fd); return UNSAFE;
         }
         const char *slash = strchr(p, '/');
@@ -110,10 +110,12 @@ static enum state inspect(const struct target *t)
     mode_t mode = st.st_mode & 07777;
     if (st.st_uid || st.st_gid || (mode & 07000)) return UNSAFE;
     if (t->policy == DIRECTORY)
-        return !S_ISDIR(st.st_mode) ? UNSAFE : (mode == 0700 ? OK : EXPOSED);
+        return !S_ISDIR(st.st_mode) ? UNSAFE : ((mode & 0077) ? EXPOSED : (mode == 0700 ? OK : UNSAFE));
     if (!S_ISREG(st.st_mode) || st.st_nlink != 1 || (mode & 0111)) return UNSAFE;
-    if (t->policy == PUBLIC)
-        return (mode & 0022) || !(mode & 0400) ? UNSAFE : OK;
+    if (t->policy == PUBLIC || t->policy == PUBLIC_NONEMPTY) {
+        if ((mode & 0022) || !(mode & 0400)) return UNSAFE;
+        return t->policy == PUBLIC_NONEMPTY && !st.st_size ? UNSAFE : OK;
+    }
     if (mode & 0077) return EXPOSED;
     if (!(mode & 0400) || !st.st_size) return UNSAFE;
     return t->policy == CONFIG && mode != 0600 ? UNSAFE : OK;
@@ -142,9 +144,10 @@ int main(int argc, char **argv)
     size_t count = gate ? CHANNEL_INDEX + 1 : LEN(rules);
     for (size_t i=0; i<count; ++i) result[i] = inspect(&rules[i]);
     /* Fail closed for the credential lifecycle. During recovery the OpenClash
-     * conffile itself can be absent mid-install; the transaction validates its
-     * bound private backup before writing. No dependency on journal presence. */
+     * conffile itself can be absent mid-install; when present, it must satisfy
+     * strict 0600 root:root ownership (RT-GD-02). No dependency on journal. */
     if (strict) {
+        if (result[CONFIG_INDEX] != OK && result[CONFIG_INDEX] != ABSENT) _exit(77);
         if (result[PASSWORD_INDEX] != OK) _exit(77);
         for (size_t i=PASSWORD_INDEX+1; i<LEN(rules); ++i)
             if (result[i] != OK && result[i] != ABSENT) _exit(77);

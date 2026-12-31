@@ -478,24 +478,24 @@ class SyntheticReceipt(unittest.TestCase):
 class Wiring(unittest.TestCase):
     def test_actual_prepared_is_checked_before_historical_prefix_mode(self):
         workflow = (ROOT / '.github/workflows/build-AX6-NSS.yml').read_text()
-        self.assertEqual(workflow.count('--current-layers --legacy-source-root "$GITHUB_WORKSPACE/core-legacy-source"'), 1)
         self.assertIn('verify-ssdk-retirement-admission.py', workflow)
         self.assertIn('ref: ${{ steps.prefix-contract.outputs.accepted_ref }}', workflow)
         self.assertIn('path: core-accepted-source\n          persist-credentials: false', workflow)
         self.assertIn('ref: ${{ steps.prefix-contract.outputs.legacy_ref }}', workflow)
         self.assertIn('path: core-legacy-source\n          persist-credentials: false', workflow)
         self.assertLess(workflow.index('      - name: Checkout test-only historical prefix'), workflow.index('      - name: Validate reviewed MDIO lifecycle source and host regressions'))
-        actual = 'python3 "$GITHUB_WORKSPACE/.github/scripts/verify-nss-drv29.py"'
-        historical = 'python3 "$GITHUB_WORKSPACE/.github/scripts/verify-nss-command-inputs.py"'
-        self.assertEqual(workflow.count(actual), 1)
-        self.assertEqual(workflow.count(historical), 1)
-        self.assertLess(workflow.index(actual), workflow.index(historical))
-        self.assertIn('--source-root . --driver "${command_drivers[0]}"', workflow)
-        self.assertIn('--source-root "$GITHUB_WORKSPACE/core-accepted-source" --driver "$evidence/drv29/root-host/driver25-prefix" --clients "${command_clients[0]}"', workflow)
-        self.assertNotIn('--source-root "$GITHUB_WORKSPACE/core-accepted-source" --driver "${command_drivers[0]}"', workflow)
+        ssdk_r34 = 'python3 -B "$GITHUB_WORKSPACE/tools/rev02/verify_ssdk_r34.py"'
+        drv_r35 = 'python3 -B "$GITHUB_WORKSPACE/tools/rev02/verify_drv_r35.py"'
+        self.assertEqual(workflow.count(ssdk_r34), 1)
+        self.assertEqual(workflow.count(drv_r35), 1)
+        self.assertLess(workflow.index(ssdk_r34), workflow.index(drv_r35))
+        for line in workflow.splitlines():
+            self.assertNotIn('if: ${{ false }}', line.split('#', 1)[0])
+        self.assertIn('--driver "${command_drivers[0]}"', workflow)
+        self.assertIn('--clients "${command_clients[0]}"', workflow)
 
     def test_lint_runs_admission_controls(self):
-        self.assertIn('python3 -B tests/test-current-layer-integration.py', (ROOT / '.github/workflows/lint.yml').read_text())
+        self.assertIn('tests/test-current-layer-integration.py', (ROOT / '.github/workflows/lint.yml').read_text())
 
     def test_prefix_controls_export_before_current_native(self):
         code = (ROOT / '.github/scripts/verify-ax6-current-layers.py').read_text()

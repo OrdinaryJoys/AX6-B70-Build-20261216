@@ -162,7 +162,8 @@ jobs:
           sh tests/test-openclash-pf04-watchdog-guard.sh
           sh tests/test-openclash-c02-inject.sh
           python3 tests/test-openclash-dns-scope.py
-          AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-proxy-scope.py
+          AX6_TEST_SHELL='busybox ash' python3 -B tools/ci_boundary/run_unittest_strict.py \
+            --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-openclash-proxy-scope.py
           python3 tests/test-rps-image-mode-gate.py
           "$AX6_ARTIFACT_PYTHON" tests/test-ax6-artifact-checks.py
           "$AX6_ARTIFACT_PYTHON" tests/test-ax6-module-elf.py
@@ -203,14 +204,15 @@ jobs:
           python3 tests/test-vim-security-backport.py
           python3 tests/test-vim-rootfs.py
           python3 tests/test-vlmcsd-rootfs.py
-          python3 tests/test-nss-command-gate.py
-          python3 -B tests/test-nss-root-host-gate.py
-          python3 -B tests/test-nss-drv29-gate.py
-          python3 -B tests/test-current-layer-integration.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-nss-command-gate.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-nss-root-host-gate.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-nss-drv29-gate.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-current-layer-integration.py
           python3 -B tests/test-miniupnpd-update.py
           python3 -B tests/test-miniupnpd-rootfs.py
-          python3 -B tests/test-ssdk39-gate.py
-          python3 -B tests/test-ssdk40-gate.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ssdk39-gate.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ssdk40-gate.py
+          python3 -B tests/test-ssdk41-gate.py --debug-controls-only --output "$RUNNER_TEMP/ssdk41-debug-controls"
           python3 -B tests/test-ncurses-rootfs.py
           python3 -B tests/test-ncurses-source.py
           python3 tests/test-vim-package-evidence.py
@@ -231,8 +233,17 @@ jobs:
           sh AX6-IPQ/tests/test-source-semantic-lock.sh
           python3 tests/test-nss-regression-grep.py
           python3 -B tests/test-edma-prepared-regressions.py
-          python3 -B tests/test-mdio-lifecycle-gate.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-mdio-lifecycle-gate.py
           python3 -B tests/test-phy-host-smoke.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tools/ci_boundary/test_run_unittest_strict.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tools/rev02/test_check.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tools/rev02/test_r13.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tools/rev02/test_verify_ssdk_r34.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tools/rev02/test_verify_drv_r35.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tools/rd02/test_rd02.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tools/trust/test_trust_policy.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tools/guard/test_policy.py
+          python3 -B tools/bn06/test_bn06.py
           bash AX6-IPQ/tests/test-ax6-perf-fixture.sh
           bash AX6-IPQ/tests/test-ax6-perf-tool-hardening.sh
           bash AX6-IPQ/tests/test-ax6-offline-feed-package.sh
@@ -315,7 +326,8 @@ jobs:
           cmake --build "$RUNNER_TEMP/ax6-ucode-build" -j2
           echo "AX6_TEST_UCODE=$RUNNER_TEMP/ax6-ucode-build/ucode -L $RUNNER_TEMP/ax6-ucode-build/*.so" >> "$GITHUB_ENV"
           AX6_TEST_UCODE="$RUNNER_TEMP/ax6-ucode-build/ucode -L $RUNNER_TEMP/ax6-ucode-build/*.so" \
-            AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-fw-health.py
+            AX6_TEST_SHELL='busybox ash' python3 -B tools/ci_boundary/run_unittest_strict.py \
+            --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-openclash-fw-health.py
           AX6_TEST_UCODE="$RUNNER_TEMP/ax6-ucode-build/ucode" \
             AX6_TEST_SHELL='busybox ash' python3 tests/test-ax6-fw4-includes.py
 
@@ -383,10 +395,13 @@ jobs:
           sh .github/scripts/inject-openclash-c02-reload-budget.sh "$testdir/openclash"
           AX6-IPQ/scripts/check-openclash-runtime-contract.sh "$testdir/openclash"
           sh tests/test-openclash-rt09-rt13-fixes.sh "$testdir/openclash"
-          AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-proxy-scope.py "$testdir/openclash"
+          AX6_TEST_SHELL='busybox ash' python3 -B tools/ci_boundary/run_unittest_strict.py \
+            --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-openclash-proxy-scope.py -- "$testdir/openclash"
           AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-reload-result.py "$testdir/openclash"
           python3 tests/test-openclash-dns-scope.py "$testdir/openclash"
-          AX6_TEST_INIT=AX6-IPQ/openclash-v2/delta/root/etc/init.d/openclash AX6_TEST_SHELL='busybox ash' python3 tests/test-openclash-fw-health.py
+          AX6_TEST_INIT=AX6-IPQ/openclash-v2/delta/root/etc/init.d/openclash AX6_TEST_SHELL='busybox ash' \
+            python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" \
+            tests/test-openclash-fw-health.py
           sudo python3 tests/test-openclash-proxy-netns.py "$testdir/openclash"
           sudo env AX6_TEST_UCODE="$AX6_TEST_UCODE" python3 tests/test-openclash-fw-health-netns.py "$testdir/openclash"
 
@@ -431,7 +446,19 @@ jobs:
             AX6_PACKAGE_PACK="$fixture/include/package-pack.mk" \
             AX6_OPENCLASH_UPDATE="$fixture/openclash_update.sh" \
             AX6_OPENCLASH_PS="$fixture/openclash_ps.sh" AX6_TEST_SHELL='busybox ash' \
-            python3 tests/test-openclash-upgrade-boundaries.py
+            python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" \
+            tests/test-openclash-upgrade-boundaries.py
+          python3 - "$RUNNER_TEMP/lint-unittest-receipts.jsonl" <<'PY'
+          import json, sys
+          rows = [json.loads(l) for l in open(sys.argv[1]).read().splitlines() if l.strip()]
+          assert rows, "missing lint strict unittest receipts"
+          ran = sum(r["ran"] for r in rows)
+          skipped = sum(r["skipped"] for r in rows)
+          failed = sum(r["failures"] + r["errors"] for r in rows)
+          bad = [r["suite"] for r in rows if r["status"] != "PASS" or r["ran"] <= 0 or r["skipped"] > 0]
+          print(f"LINT STRICT SUMMARY: suites={len(rows)} ran={ran} skipped={skipped} failed={failed}")
+          assert not bad and skipped == 0 and failed == 0, f"lint strict violations: {bad}"
+          PY
 
       - name: Actionlint
         run: actionlint -color .github/workflows/*.yml

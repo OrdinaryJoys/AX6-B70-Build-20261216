@@ -76,28 +76,25 @@ class Contract(unittest.TestCase):
 
     def test_actual_root_gate_precedes_exact_prefix_command_gate(self):
         text = (ROOT / '.github/workflows/build-AX6-NSS.yml').read_text()
-        root = 'python3 "$GITHUB_WORKSPACE/.github/scripts/verify-nss-drv29.py"'
-        prior = 'python3 "$GITHUB_WORKSPACE/.github/scripts/verify-nss-command-inputs.py"'
-        self.assertEqual(text.count(root), 1)
-        self.assertEqual(text.count(prior), 1)
-        self.assertLess(text.index(root), text.index(prior))
-        self.assertIn('--source-root . --driver "${command_drivers[0]}"', text)
+        r35 = 'python3 -B "$GITHUB_WORKSPACE/tools/rev02/verify_drv_r35.py"'
+        self.assertEqual(text.count(r35), 1)
         self.assertIn('--drv27-source-root "$GITHUB_WORKSPACE/core-drv27-source"', text)
-        self.assertIn('--driver "$evidence/drv29/root-host/driver25-prefix"', text)
-        self.assertLess(text.index('test_root_control_contract.py'), text.index(root))
-        self.assertLess(text.index(prior), text.index('      - name: Compile firmware'))
+        self.assertIn('--driver "${command_drivers[0]}"', text)
+        self.assertIn('--clients "${command_clients[0]}"', text)
+        self.assertLess(text.index('test_root_control_contract.py'), text.index(r35))
+        self.assertLess(text.index(r35), text.index('      - name: Compile firmware'))
 
     def test_platform_actual_prepared_and_immutable_assets_are_separate(self):
         text = (ROOT / '.github/workflows/build-AX6-NSS.yml').read_text()
         for item in ('--print-source-ref', '--print-prefix40-ref',
                      'path: core-platform41-source\n          persist-credentials: false',
                      'path: core-platform40-source\n          persist-credentials: false',
-                     '--source-root "$GITHUB_WORKSPACE/core-platform41-source"',
+                     '--platform41-source-root "$GITHUB_WORKSPACE/core-platform41-source"',
                      '--accepted40-source-root "$GITHUB_WORKSPACE/core-platform40-source"',
                      '--ssdk "$lifecycle_ssdk_source" --cc cc'):
             self.assertIn(item, text)
         self.assertIn("if: success() && env.VARIANT_TAG == 'STOCK'", text)
-        self.assertIn('python3 -B tests/test-nss-root-host-gate.py', (ROOT / '.github/workflows/lint.yml').read_text())
+        self.assertIn('tests/test-nss-root-host-gate.py', (ROOT / '.github/workflows/lint.yml').read_text())
 
     def test_early_frozen40_preflight_never_uses_new_firmware_source(self):
         text = (ROOT / '.github/workflows/build-AX6-NSS.yml').read_text()

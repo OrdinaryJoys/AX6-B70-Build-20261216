@@ -1,9 +1,13 @@
 import contextlib
 import datetime as dt
+import gzip
 import io
+import json
 from pathlib import Path
+import shutil
 import stat
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -207,6 +211,154 @@ class TestPins(unittest.TestCase):
         self.assertFalse(r.history(self.b)['eligible'])
         (self.b/'SUMMARY.txt').write_bytes(b'other')
         self.assertRaises(ValueError, r.history, self.b)
+
+
+def make_tar_gz(members):
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode='wb', mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode='w:') as tf:
+            for name, payload in members.items():
+                info = tarfile.TarInfo(name=name)
+                info.size = len(payload)
+                info.mode = 0o600
+                tf.addfile(info, io.BytesIO(payload))
+    return buf.getvalue()
+
+
+class TestCapacityAndReplicas(unittest.TestCase):
+    def test_op01_merged_vs_historical_vs_stock_dual_slot(self):
+        # Current R13 factory.ubi: 54,525,952 B (416 PEBs image, 441 reserved PEBs)
+        cur = r.evaluate_capacity(54525952, 441)
+        self.assertTrue(cur['admissible'])
+        self.assertTrue(cur['fits_partition'])
+        self.assertFalse(cur['fits_stock_slot'])
+        self.assertEqual(cur['web_recovery_class'], 'PROVEN_SIZE_CLASS')
+        self.assertTrue(cur['recovery_label_allowed'])
+        self.assertEqual(cur['web_headroom_bytes'], 262144)
+        self.assertEqual(cur['factory_vs_historical_delta_bytes'], 2097152)
+        self.assertEqual((cur['total_pebs'], cur['usable_pebs'], cur['free_pebs']), (818, 793, 352))
+
+        # Unproven oversize (59 MiB = 472 PEBs, 497 reserved PEBs)
+        over = r.evaluate_capacity(472 * r.PEB_SIZE, 497)
+        self.assertTrue(over['admissible'])
+        self.assertEqual(over['web_recovery_class'], 'UNPROVEN_OVERSIZE')
+        self.assertFalse(over['recovery_label_allowed'])
+
+        # Over-partition (800 reserved PEBs > 793 usable PEBs)
+        too_big = r.evaluate_capacity(416 * r.PEB_SIZE, 800)
+        self.assertFalse(too_big['admissible'])
+        self.assertEqual(too_big['web_recovery_class'], 'OVER_PARTITION')
+
+        # Stock dual-slot 35.75 MiB (286 PEBs) MUST be rejected (S1-01 preserved)
+        dual = r.evaluate_capacity(54525952, 441, mtd_size=r.STOCK_DUAL_SLOT_MTD_SIZE,
+                                   layout='stock_dual_slot')
+        self.assertFalse(dual['admissible'])
+        self.assertFalse(dual['fits_partition'])
+        self.assertFalse(dual['fits_stock_slot'])
+
+    def test_capacity_rejects_unknown_layout_and_bad_geometry(self):
+        with self.assertRaisesRegex(ValueError, 'unknown layout'):
+            r.evaluate_capacity(54525952, 441, layout='unknown_slot')
+        with self.assertRaisesRegex(ValueError, 'PEB aligned'):
+            r.evaluate_capacity(54525953, 441)
+        for bad in (0, -1, False):
+            with self.assertRaises(ValueError):
+                r.evaluate_capacity(bad, 441)
+
+    def test_tar_gz_crc_truncation_empty_and_unsafe_paths(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            root = Path(tmp).resolve()
+            good = root / 'good.tar.gz'
+            good.write_bytes(make_tar_gz({'etc/config/network': b'config interface lan\n'}))
+            info = r.verify_tar_gz(good, expected_sha=r.digest(good.read_bytes()),
+                                   expected_size=good.stat().st_size)
+            self.assertEqual(info['members'], 1)
+
+            # Corrupt CRC byte in gzip trailer
+            bad_crc = root / 'bad-crc.tar.gz'
+            raw = bytearray(good.read_bytes())
+            raw[-5] ^= 0xFF
+            bad_crc.write_bytes(bytes(raw))
+            with self.assertRaisesRegex(ValueError, 'corrupt|truncated'):
+                r.verify_tar_gz(bad_crc)
+
+            # Truncated gzip
+            trunc = root / 'trunc.tar.gz'
+            trunc.write_bytes(good.read_bytes()[:-10])
+            with self.assertRaisesRegex(ValueError, 'corrupt|truncated'):
+                r.verify_tar_gz(trunc)
+
+            # Empty read (0-byte file)
+            empty = root / 'empty.tar.gz'
+            empty.write_bytes(b'')
+            with self.assertRaisesRegex(ValueError, 'invalid file'):
+                r.verify_tar_gz(empty)
+
+            # Empty tar (0 members)
+            empty_tar = root / 'empty-tar.tar.gz'
+            empty_tar.write_bytes(make_tar_gz({}))
+            with self.assertRaisesRegex(ValueError, 'empty tar'):
+                r.verify_tar_gz(empty_tar)
+
+            # Path traversal member
+            trav = root / 'trav.tar.gz'
+            trav.write_bytes(make_tar_gz({'../etc/shadow': b'x'}))
+            with self.assertRaisesRegex(ValueError, 'unsafe tar member'):
+                r.verify_tar_gz(trav)
+
+    def test_dual_independent_replicas_and_capacity_cli(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp, patch.object(r, 'MTD_SIZE', 1024):
+            root = Path(tmp).resolve()
+            p1, p2 = root / 'replica-a', root / 'replica-b'
+            p1.mkdir()
+            fixture(p1)
+            # Replace synthetic fake-ov/fake-cf with real gzip tarballs and update SUMMARY
+            ov = make_tar_gz({'upper/etc/config/wireless': b'wifi\n'})
+            cf = make_tar_gz({'etc/config/network': b'net\n'})
+            (p1 / f'overlay-upper-{TAG}.tar.gz').write_bytes(ov)
+            (p1 / f'config-backup-{TAG}.tar.gz').write_bytes(cf)
+            s_text = (p1 / 'SUMMARY.txt').read_text()
+            s_text = s_text.replace('overlay_bytes=7\n', f'overlay_bytes={len(ov)}\n')
+            s_text = s_text.replace('config_backup_bytes=7\n', f'config_backup_bytes={len(cf)}\n')
+            (p1 / 'SUMMARY.txt').write_text(s_text)
+            shutil.copytree(p1, p2)
+
+            res = r.verify_replicas(p1, p2, TAG)
+            self.assertEqual(res['replicas_verified'], 2)
+            self.assertTrue(res['independent_paths'])
+
+            # Same directory alias must fail
+            with self.assertRaisesRegex(ValueError, 'distinct directories'):
+                r.verify_replicas(p1, p1, TAG)
+
+            # 1-byte drift in replica B must fail
+            raw = bytearray((p2 / f'config-backup-{TAG}.tar.gz').read_bytes())
+            raw[-1] ^= 0x01
+            (p2 / f'config-backup-{TAG}.tar.gz').write_bytes(bytes(raw))
+            with self.assertRaises(ValueError):
+                r.verify_replicas(p1, p2, TAG)
+
+        # CLI capacity check against synthetic FORMAT-VERIFICATION.json
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as tmp:
+            root = Path(tmp).resolve()
+            fv = root / 'FORMAT-VERIFICATION.json'
+            fv.write_text(json.dumps({
+                'factory_ubi': {'bytes': 54525952, 'reserved_total_pebs': 441}
+            }) + '\n')
+            out = root / 'cap.json'
+            with patch.object(sys, 'argv', [
+                'rd02', 'capacity', '--format-verification', str(fv),
+                '--require-web-proven', '--output', str(out),
+            ]), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(r.main(), 0)
+            self.assertEqual(json.loads(out.read_text())['web_recovery_class'], 'PROVEN_SIZE_CLASS')
+
+            # Stock dual-slot layout via CLI must exit non-zero
+            with patch.object(sys, 'argv', [
+                'rd02', 'capacity', '--format-verification', str(fv),
+                '--layout', 'stock_dual_slot',
+            ]), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(r.main(), 1)
 
 
 if __name__ == '__main__':

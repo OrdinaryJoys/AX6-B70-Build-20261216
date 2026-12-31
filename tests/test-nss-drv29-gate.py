@@ -15,22 +15,11 @@ GATE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(GATE)
 
 
-def setUpModule():
-    # AX6-30 disabled this gate because the active build lock is no longer the
-    # sealed DRV29 firmware identity. Do not execute DRV29-only assertions when
-    # the gate is intentionally inactive; the build policy step records the
-    # explicit disable/allowlist instead.
-    try:
-        profile = GATE.configuration()
-        GATE.current_lock(profile)
-    except (ValueError, FileNotFoundError) as error:
-        raise unittest.SkipTest('DRV29 gate is inactive: ' + str(error))
-
-
 class Admission(unittest.TestCase):
-    def test_active_contract_and_firmware_lock_match(self):
+    def test_frozen_drv29_contract_and_rejects_active_r35_lock(self):
         profile = GATE.configuration()
-        GATE.current_lock(profile)
+        with self.assertRaises(ValueError):
+            GATE.current_lock(profile)
         prepared, patches = GATE.expectations(profile, GATE.frozen.configuration())
         self.assertEqual(len(patches), 31)
         self.assertEqual(len(prepared[29]), 487)
@@ -141,17 +130,19 @@ class Workflow(unittest.TestCase):
 
     def test_pre_gate_precedes_history_and_single_compile(self):
         text = self.workflow
+        block = text.split(self.NAME, 1)[1].split('\n      - ', 1)[0]
+        self.assertNotIn('if: ${{ false }}', block)
         self.assertIn('ref: ' + GATE.OLD_COMMIT + '\n          path: core-drv27-source\n', text)
-        self.assertIn('python3 -B .github/scripts/verify-nss-drv29.py --check-lock', text)
-        self.assertIn('--output "$evidence/drv29"', text)
-        self.assertIn('--driver "$evidence/drv29/root-host/driver25-prefix"', text)
+        self.assertIn('tools/rev02/verify_drv_r35.py', block)
+        self.assertIn('--drv27-source-root "$GITHUB_WORKSPACE/core-drv27-source"', block)
+        self.assertIn('--output "$evidence/drv35"', block)
         self.assertIn('compile-ax6-with-evidence.sh "$(nproc)" ../build-evidence --once', text)
         self.assertIn('test "$GITHUB_REF" != refs/heads/main', text)
         self.assertIn('test "$VARIANT_INPUT" = stock', text)
         self.assertIn('test "$SSH_INPUT" = false', text)
         self.assertNotIn('contents: write', text)
-        for left, right in [(self.NAME, 'verify-nss-drv29.py"'), ('verify-nss-drv29.py"', 'verify-nss-command-inputs.py"'),
-                            ('verify-nss-command-inputs.py"', '      - name: Compile firmware')]:
+        for left, right in [(self.NAME, 'verify_drv_r35.py"'),
+                            ('verify_drv_r35.py"', '      - name: Compile firmware')]:
             self.assertLess(text.index(left), text.index(right))
 
     def test_pre_gate_failure_stops_before_command_gate(self):
@@ -164,8 +155,10 @@ class Workflow(unittest.TestCase):
                 (target / name).mkdir(parents=True)
             (target / 'linux-6.18.38/kernel/sysctl.c').touch()
             cmd = root / 'python3'
-            cmd.write_text('#!/bin/sh\nprintf "%s\\n" "${1##*/}" >> "$TRACE"\n'
-                           'case "$1" in */verify-nss-drv29.py) exit 19;; esac\n')
+            cmd.write_text('#!/bin/sh\n'
+                           'for arg in "$@"; do\n'
+                           '  case "$arg" in *.py) printf "%s\\n" "${arg##*/}" >> "$TRACE"; exit 19;; esac\n'
+                           'done\n')
             cmd.chmod(0o755)
             env = dict(os.environ, GITHUB_WORKSPACE=str(root), PATH=str(root) + os.pathsep + os.environ['PATH'],
                        TRACE=str(root / 'trace'))
@@ -174,7 +167,7 @@ class Workflow(unittest.TestCase):
                 bash = '/opt/homebrew/bin/bash'
             ran = subprocess.run([bash, '-s'], input=script, cwd=root, env=env, text=True, capture_output=True, timeout=10)
             self.assertEqual(ran.returncode, 19, ran.stderr)
-            self.assertEqual((root / 'trace').read_text(), 'verify-nss-drv29.py\n')
+            self.assertEqual((root / 'trace').read_text(), 'verify_drv_r35.py\n')
 
 
 if __name__ == '__main__':

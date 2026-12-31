@@ -136,8 +136,7 @@ class Wiring(unittest.TestCase):
     def test_actual_discovery_zero_one_multiple_and_nested(self):
         workflow = (ROOT / '.github/workflows/build-AX6-NSS.yml').read_text()
         step = workflow.split('      - name: Validate reviewed MDIO lifecycle source and host regressions\n', 1)[1].split('\n      - ', 1)[0]
-        if '        if: ${{ false }}' in step:
-            self.skipTest('MDIO lifecycle gate is explicitly disabled by AX6-30')
+        self.assertNotIn('if: ${{ false }}', step)
         script = '\n'.join(line[10:] for line in step.split('        run: |\n', 1)[1].splitlines()) + '\n'
         for dp_count, ssdk_count, nested in [(0, 1, False), (1, 0, False), (2, 1, False),
                                              (1, 2, False), (1, 1, False), (1, 1, True)]:
@@ -168,17 +167,20 @@ class Wiring(unittest.TestCase):
 
     def test_real_prepared_trees_and_preserved_order(self):
         workflow = (ROOT / '.github/workflows/build-AX6-NSS.yml').read_text()
-        call = 'python3 "$GITHUB_WORKSPACE/.github/scripts/verify-ssdk-platform-resource.py"'
+        call = 'python3 -B "$GITHUB_WORKSPACE/tools/rev02/verify_ssdk_r34.py"'
         self.assertEqual(workflow.count(call), 1)
-        self.assertIn('--source-root "$GITHUB_WORKSPACE/core-platform41-source"', workflow)
+        self.assertIn('--platform41-source-root "$GITHUB_WORKSPACE/core-platform41-source"', workflow)
         self.assertIn('--accepted40-source-root "$GITHUB_WORKSPACE/core-platform40-source"', workflow)
         self.assertIn('--ssdk "$lifecycle_ssdk_source" --cc cc', workflow)
         marker = '      - name: Validate reviewed MDIO lifecycle source and host regressions\n'
         self.assertEqual(workflow.count(marker), 1)
         step = workflow.split(marker, 1)[1].split('\n      - ', 1)[0]
+        self.assertNotIn('if: ${{ false }}', step)
         self.assertIn(call, step)
         self.assertIn('--baseline-source-root "$GITHUB_WORKSPACE/core-accepted-source"', step)
         self.assertIn('--accepted39-source-root "$GITHUB_WORKSPACE/core-accepted39-source"', step)
+        r34_driver = (ROOT / 'tools/rev02/verify_ssdk_r34.py').read_text()
+        self.assertIn('.github/scripts/verify-ssdk-platform-resource.py', r34_driver)
         platform = (ROOT / '.github/scripts/verify-ssdk-platform-resource.py').read_text()
         self.assertIn("invoke('accepted40-parent'", platform)
         self.assertIn("'exact053 reverse to full frozen40'", platform)
@@ -191,7 +193,7 @@ class Wiring(unittest.TestCase):
         self.assertLess(workflow.index('make target/linux/prepare V=s'), workflow.index(call))
         self.assertLess(workflow.index('make package/qca-nss/qca-ssdk/prepare V=s'), workflow.index(call))
         self.assertLess(workflow.index('make package/qca-nss/qca-nss-dp/prepare V=s'), workflow.index(call))
-        self.assertIn('python3 -B tests/test-mdio-lifecycle-gate.py', (ROOT / '.github/workflows/lint.yml').read_text())
+        self.assertIn('tests/test-mdio-lifecycle-gate.py', (ROOT / '.github/workflows/lint.yml').read_text())
 
 
 class ExactReverse(unittest.TestCase):

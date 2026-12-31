@@ -300,27 +300,23 @@ class UpgradeBoundaries(unittest.TestCase):
         self.assertEqual(self.version_check('1.2.3', status=42, manager='apk', output=False).returncode, 1)
 
     def test_ambient_backend_is_isolated(self):
-        if not self.pkg_type_initializer:
-            self.skipTest('Legacy source has no global initializer; not current-backend coverage')
+        self.assertTrue(self.pkg_type_initializer, 'current OpenClash global initializer required')
         with mock.patch.dict(os.environ, {'PKG_TYPE': 'apk'}):
             self.assertEqual(self.version_check('1.2.3', manager='opkg').returncode, 0)
 
     def test_current_selector_prefers_apk_when_both_present(self):
-        if not self.pkg_type_initializer:
-            self.skipTest('Legacy source prefers opkg; not current APK-first coverage')
+        self.assertTrue(self.pkg_type_initializer, 'current OpenClash APK-first selector required')
         self.assertEqual(self.version_check('1.2.3', manager='apk', both_backends=True).returncode, 0)
 
     def test_missing_initializer_reproduces_method_failure(self):
-        if not self.pkg_type_initializer:
-            self.skipTest('Legacy function performs its own probes')
+        self.assertTrue(self.pkg_type_initializer, 'current OpenClash global initializer required')
         # With mock opkg present but omitted required global, the actual
         # current function reaches only the failing private APK sentinel.
         self.assertEqual(self.version_check('1.2.3', initialize=False,
                                           expected_manager='apk').returncode, 1)
 
     def test_backend_initializer_drift_is_rejected(self):
-        if not self.pkg_type_initializer:
-            self.skipTest('Legacy source uses the reviewed in-function probe layout')
+        self.assertTrue(self.pkg_type_initializer, 'current OpenClash global initializer required')
         negatives = (
             self.updater.replace(PKG_TYPE_INITIALIZER, '', 1),
             self.updater.replace(INSTALLER_ANCHOR, INSTALLER_ANCHOR + PKG_TYPE_INITIALIZER, 1),

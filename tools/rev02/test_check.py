@@ -16,7 +16,9 @@ class Controls(unittest.TestCase):
                      'Validate frozen NSS command input source and host regressions'):
             self.assertEqual(build.count('      - name: ' + name + '\n'), 1)
             block = build.split('      - name: ' + name + '\n')[1].split('\n      - name: ')[0]
-            self.assertIn('if: ${{ false }}', block)
+            self.assertNotIn('if: ${{ false }}', block)
+        for line in build.splitlines():
+            self.assertNotIn('if: ${{ false }}', line.split('#', 1)[0])
         # R6 removes publication actions altogether. Even disabled ones must not return.
         for banned in ('Upload firmware to Release', 'Delete old releases',
                        'SSH debug (manual trigger)', 'contents: write', 'secrets.',

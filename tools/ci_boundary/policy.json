@@ -196,7 +196,7 @@
           },
           {
             "name": "Enforce release-gate policy (no silently disabled check)",
-            "run": "a9453884047edefa3e397762c3449fa6d15417ed0748a9364ffb285b7285f65c"
+            "run": "2dd89bbfe809a44897992fb8a95a83a386e94b3f38ab42e553b55f2128fd14e4"
           },
           {
             "name": "Read fixed historical-prefix regression identity",
@@ -393,7 +393,7 @@
             }
           },
           {
-            "name": "Fast gate — NSS patch prepare (P0-D.6)",
+            "name": "Fast gate \u2014 NSS patch prepare (P0-D.6)",
             "working-directory": "./openwrt",
             "run": null
           },
@@ -415,17 +415,15 @@
           {
             "name": "Validate reviewed MDIO lifecycle source and host regressions",
             "working-directory": "./openwrt",
-            "run": null,
-            "if": "${{ false }}"
+            "run": null
           },
           {
             "name": "Validate frozen NSS command input source and host regressions",
             "working-directory": "./openwrt",
-            "run": null,
-            "if": "${{ false }}"
+            "run": null
           },
           {
-            "name": "Regression assertions — 007/008, 012, 018/019 (P0-D.3-5)",
+            "name": "Regression assertions \u2014 007/008, 012, 018/019 (P0-D.3-5)",
             "working-directory": "./openwrt",
             "run": null
           },
@@ -530,6 +528,14 @@
             }
           },
           {
+            "name": "Verify RD-02 capacity and U-19/U-20 post-build trust crypto (R14)",
+            "if": "env.VARIANT_TAG == 'STOCK'",
+            "env": {
+              "AX6_RELEASE_CLASS_GATE": "${{ inputs.release_class_gate }}"
+            },
+            "run": null
+          },
+          {
             "name": "Package kmod for offline install",
             "run": null
           },
@@ -559,7 +565,7 @@
             "with": {
               "name": "AX6_CORE_FLOW_${{ github.sha }}",
               "path": "core-flow-evidence/",
-              "if-no-files-found": "ignore",
+              "if-no-files-found": "error",
               "retention-days": "14"
             }
           },

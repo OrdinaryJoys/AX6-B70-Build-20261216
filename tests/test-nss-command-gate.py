@@ -564,30 +564,24 @@ class Wiring(unittest.TestCase):
 
     def test_order_unique_and_lint(self):
         workflow,script=self.step()
-        if self.disabled:
-            self.skipTest('NSS command gate is explicitly disabled by AX6-30')
-        call='python3 "$GITHUB_WORKSPACE/.github/scripts/verify-nss-command-inputs.py"'
+        self.assertFalse(self.disabled)
+        call='python3 -B "$GITHUB_WORKSPACE/tools/rev02/verify_drv_r35.py"'
         self.assertEqual(workflow.count(call),1)
-        root_call='python3 "$GITHUB_WORKSPACE/.github/scripts/verify-nss-drv29.py"'
-        self.assertEqual(workflow.count(root_call),1)
-        self.assertLess(script.index(root_call),script.index(call))
-        self.assertIn('--source-root . --driver "${command_drivers[0]}"',script)
-        self.assertIn('--driver "$evidence/drv29/root-host/driver25-prefix"',script)
-        for text in ('--source-root "$GITHUB_WORKSPACE/core-accepted-source" --driver ',
-                     'command_drivers[0]','command_clients[0]','--output "$evidence/validation"'):
+        for text in ('--source-root .',
+                     '--drv27-source-root "$GITHUB_WORKSPACE/core-drv27-source"',
+                     'command_drivers[0]','command_clients[0]','--output "$evidence/drv35"'):
             self.assertIn(text,script)
-        self.assertLess(workflow.index('Validate reviewed MDIO lifecycle source and host regressions'),workflow.index(call))
-        self.assertLess(workflow.index(call),workflow.index('Regression assertions'))
+        self.assertLess(workflow.index('      - name: Validate reviewed MDIO lifecycle source and host regressions'),workflow.index(call))
+        self.assertLess(workflow.index(call),workflow.index('      - name: Regression assertions'))
         self.assertLess(workflow.index('make target/linux/prepare V=s'),workflow.index(call))
         calls=[line.strip() for line in (ROOT/'.github/workflows/lint.yml').read_text().splitlines()
                if 'tests/test-nss-command-gate.py' in line]
         self.assertEqual(len(calls),1)
-        self.assertIn(calls[0],('python3 tests/test-nss-command-gate.py','python3 -B tests/test-nss-command-gate.py'))
+        self.assertIn('tests/test-nss-command-gate.py',calls[0])
 
     def test_selector_zero_duplicate_symlink_nested_partial_find_failure(self):
         _,script=self.step()
-        if self.disabled:
-            self.skipTest('NSS command gate is explicitly disabled by AX6-30')
+        self.assertFalse(self.disabled)
         bash=os.environ.get('AX6_TEST_BASH') or shutil.which('bash')
         if Path('/opt/homebrew/bin/bash').exists() and 'AX6_TEST_BASH' not in os.environ: bash='/opt/homebrew/bin/bash'
         for drivers,clients,mode in [(0,1,''),(1,0,''),(2,1,''),(1,2,''),(1,1,''),
@@ -619,9 +613,10 @@ class Wiring(unittest.TestCase):
                 if mode.startswith('partial-find'): self.assertEqual(ran.returncode,7)
                 if expected:
                     argv=record.read_text().splitlines()
-                    self.assertEqual(argv[argv.index('--source-root')+1],str(root/'core-accepted-source'))
-                    self.assertEqual(argv[argv.index('--driver')+1],str(root/'core-flow-evidence/nss-command-inputs/drv29/root-host/driver25-prefix'))
+                    self.assertEqual(argv[argv.index('--drv27-source-root')+1],str(root/'core-drv27-source'))
+                    self.assertEqual(argv[argv.index('--driver')+1],str(prepared.relative_to(root)/'qca-nss-drv-0'))
                     self.assertEqual(argv[argv.index('--clients')+1],str(prepared.relative_to(root)/'qca-nss-clients-0'))
+                    self.assertEqual(argv[argv.index('--kernel')+1],str(prepared.relative_to(root)/'linux-6.18.38'))
 
 
 if __name__ == '__main__':

@@ -154,13 +154,15 @@ class Gate(unittest.TestCase):
 
     def test_prefix_and_actual_source_are_separate(self):
         workflow = (ROOT / '.github/workflows/build-AX6-NSS.yml').read_text()
-        self.assertIn('--source-root "$GITHUB_WORKSPACE/core-platform41-source"', workflow)
+        self.assertIn('--platform41-source-root "$GITHUB_WORKSPACE/core-platform41-source"', workflow)
         self.assertIn('--accepted40-source-root "$GITHUB_WORKSPACE/core-platform40-source"', workflow)
         self.assertIn('--ssdk "$lifecycle_ssdk_source" --cc cc', workflow)
         self.assertIn('--baseline-source-root "$GITHUB_WORKSPACE/core-accepted-source"', workflow)
         self.assertIn('path: core-accepted-source\n          persist-credentials: false', workflow)
         self.assertIn('git -C openwrt fetch --depth 1 origin "$SOURCE_COMMIT"', workflow)
         self.assertLess(workflow.index('make target/linux/prepare V=s'), workflow.index('      - name: Validate reviewed MDIO lifecycle source and host regressions'))
+        step = workflow.split('      - name: Validate reviewed MDIO lifecycle source and host regressions\n', 1)[1].split('\n      - ', 1)[0]
+        self.assertNotIn('if: ${{ false }}', step)
         code = (ROOT / '.github/scripts/verify-ssdk-retirement-admission.py').read_text()
         self.assertLess(code.index("base.export_inputs(output, exports)"), code.index("'actual full SSDK39 code'"))
         self.assertIn("'full frozen38 prefix'", code)

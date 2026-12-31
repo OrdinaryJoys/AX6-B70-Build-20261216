@@ -1,0 +1,68 @@
+{
+  "schema": "ax6-trust-inventory-v1",
+  "scope": "Entry-point trust boundary inventory (R14.6 / U-19 / U-20). Offline/CI admission; never claims live-device acceptance.",
+  "entry_points": [
+    {
+      "id": "boot",
+      "description": "U-Boot FIT kernel/DTB load and SquashFS ROM mount on merged 102.25 MiB mtd12",
+      "verifier": "AX6-IPQ/scripts/verify-ax6-image-formats.py",
+      "key_source": "None on consumer Xiaomi AX6 U-Boot (hardware Secure Boot not blown); integrity verified at build time via FIT SHA-1/CRC32 and compiled DTB identity",
+      "trusted_time_required": false,
+      "revocation_first": false,
+      "rotation_states": [],
+      "fail_closed": true,
+      "hardware_boundary": "Consumer AX6 bootloader has no hardware root-of-trust; boot-chain verification stays at L2 build/artifact level"
+    },
+    {
+      "id": "sysupgrade",
+      "description": "Stock sysupgrade image admission (U-19 7-state verification + U-20 3-state key rotation)",
+      "verifier": "tools/trust/verify.sh",
+      "stage_overlay": "tools/trust/stage.py",
+      "window_binder": "tools/trust/bind.py",
+      "key_source": "/rom/etc/ax6-trust/{a.pub,b.pub,<fp>.pub} + /rom/etc/ax6-trust/{anchor,policy,policy.a.sig,policy.b.sig}",
+      "crypto_tools": ["usign", "ucert", "fwtool", "sha256sum"],
+      "trusted_time_required": true,
+      "trusted_time_witness": "/var/run/ax6-trusted-time (boot_id match, uptime age <= 300s, |wall_delta| <= 3s)",
+      "revocation_first": true,
+      "monotonic_floor": true,
+      "rotation_states": ["single", "overlap", "retired"],
+      "fail_closed": true
+    },
+    {
+      "id": "opkg",
+      "description": "Offline kmod feed package admission (S3-08)",
+      "verifier": "AX6-IPQ/scripts/verify-ax6-nss-modules.py",
+      "key_source": "Build-pinned SHA256 manifest (KMOD-ARCHIVE-SHA256.txt) and OpenWrt usign package verification; online unsigned opkg upgrade prohibited",
+      "trusted_time_required": false,
+      "revocation_first": true,
+      "rotation_states": ["single"],
+      "fail_closed": true
+    },
+    {
+      "id": "openclash_plugin",
+      "description": "OpenClash plugin publisher trust chain and local credential metadata guard (RT-GD-01 / RT-GD-02)",
+      "verifier": "AX6-IPQ/files/usr/libexec/ax6-guard-trust",
+      "metadata_guard": "AX6-IPQ/ax6-guard/src/guard.c",
+      "first_boot_hardening": "AX6-IPQ/files/etc/uci-defaults/99a-ax6-secret-perms",
+      "policy_compiler": "tools/guard/policy.py",
+      "key_source": "/rom/etc/ax6-guard-authority.pub + /rom/etc/ax6-guard-witness.pub + /rom/etc/ax6-openclash-update.pub",
+      "crypto_tools": ["usign", "sha256sum"],
+      "trusted_time_required": false,
+      "revocation_first": true,
+      "monotonic_generation_cap": 32,
+      "rotation_states": ["ENROLL", "ROTATE", "REVOKE", "RECOVER"],
+      "fail_closed": true
+    },
+    {
+      "id": "recovery",
+      "description": "RD-02 stock pin compiler, OP-01 factory UBI capacity model, and dual-replica backup verification",
+      "verifier": "tools/rd02/rd02.py",
+      "bundle_verifier": "AX6-IPQ/scripts/make-ax6-release-bundle.py",
+      "key_source": "Sealed 0400 manifest SHA-256 + signer_fp/signer_sha + 14-partition mtd SHA-256 + gzip/tar CRC",
+      "trusted_time_required": true,
+      "revocation_first": true,
+      "rotation_states": ["single", "overlap", "retired"],
+      "fail_closed": true
+    }
+  ]
+}

@@ -324,11 +324,18 @@ esac
         self.assertEqual(len(self.calls.read_text().splitlines()), 1)
 
     def test_stamp_failure_on_composed_init(self):
-        if not ACTUAL:
-            self.skipTest('requires the assembled init')
-        result = self.run_code('set_firewall() { return 0; }; '
-                               'ax6_mark_effective_state_applied() { return 23; }; '
-                               'ax6_proxy_apply_firewall')
+        code = ('set_firewall() { return 0; }; '
+                'ax6_mark_effective_state_applied() { return 23; }; '
+                'ax6_proxy_apply_firewall')
+        if ACTUAL:
+            result = self.run_code(code)
+        else:
+            composed = self.helpers.replace(proxy._OLD_WRAP, proxy._NEW_WRAP)
+            self.assertIn('ax6_mark_effective_state_applied', composed)
+            result = subprocess.run(
+                SHELL + ['-c', composed + '\nLOG_WARN() { :; }; LOG_ERROR() { :; };\n' + code],
+                env=self.env, capture_output=True, text=True, timeout=10,
+            )
         self.assertEqual(result.returncode, 23, result.stderr)
 
     def test_firewall_caller_does_not_mask_failure(self):

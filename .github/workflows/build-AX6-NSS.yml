@@ -1,22 +1,17 @@
 # yamllint disable rule:line-length
-# Release-gate policy (2026-11-20 CI/verification repair; S1-05 / S2R-08 / S3-08):
-#   * No EXECUTABLE release-gating check may be `if: ${{ false }}` or
-#     `continue-on-error: true`. The "Enforce release-gate policy" step below
-#     fails the build if either appears outside the explicit allowlist or if a
-#     required admission gate is deleted/renamed.
-#   * Offline host checks hard-disabled on 2026-11-18 are enabled here: SSDK40
-#     sanitizer preflight, the Fast gate host-suite block, containment-evidence
-#     preservation and the 007/008/012/018/019 regression assertions.
-#   * New non-swallowable gates: built-rootfs installer admission (S1-05),
-#     NSS artifact identity admission (S3-08) and the recovery Web-class gate
-#     (S1-06, via the release_class_gate dispatch input).
-#   * Two checks remain disabled because their frozen contracts cannot be
-#     regenerated in this scope (immutable platform41/MDIO contract and the
-#     DRV29 anchor, AX6-30 / S2R-08). They are NOT counted as green gates and
-#     the allowlist in the policy step records the blocking reason; a release
-#     dispatch is blocked until those contracts are regenerated.
+# Release-gate policy (R14 remediation; REV-02 / RD-02 / U-19 / U-20):
+#   * No release-gating check may be disabled or use `continue-on-error: true`.
+#     The "Enforce release-gate policy" step below fails the build if any step
+#     is disabled or if any required admission gate is deleted/renamed.
+#   * All offline host checks are enabled: SSDK40 sanitizer preflight, Fast gate
+#     host-suite block, REV-02 host subset, full SSDK r34 + frozen SSDK41
+#     campaign, full DRV r35 (030-033 + 055-059) + Clients r30 suite,
+#     containment-evidence preservation, and 007/008/012/018/019 assertions.
+#   * Non-swallowable post-build gates: built-rootfs installer admission (S1-05),
+#     NSS artifact identity admission (S3-08), recovery Web-class gate (S1-06),
+#     RD-02 capacity & U-19/U-20 real-crypto trust gate (R14).
 #   * This workflow has no remote debug, publication or cleanup steps.
-#     Only the two frozen checks above may remain disabled.
+#     Zero release-gating steps are disabled.
 name: Build OpenWRT for AX6-NSS
 
 on:
@@ -120,23 +115,19 @@ jobs:
           workflow = Path(".github/workflows/build-AX6-NSS.yml")
           lines = workflow.read_text().splitlines()
 
-          # Disabled steps that are explicitly allowed, keyed by step name. The
-          # value is the reason marker that must appear in the preceding comment
-          # block (~15 lines) in the workflow source.
-          allowed_disabled = {
-              # Frozen contracts that cannot be regenerated in this scope. These
-              # are NOT counted as green gates (S2R-08 / AX6-30).
-              "Validate reviewed MDIO lifecycle source and host regressions": "BLOCKED",
-              "Validate frozen NSS command input source and host regressions": "BLOCKED",
-          }
+          # R14: zero disabled release-gating steps are allowed anywhere in the workflow.
+          allowed_disabled = {}
           required_checks = [
               "Validate immutable SSDK40 sanitizer controls (test-only prefix)",
               "Fast gate — NSS patch prepare (P0-D.6)",
               "Validate current MDIO and NSS command host subset (REV-02)",
+              "Validate reviewed MDIO lifecycle source and host regressions",
+              "Validate frozen NSS command input source and host regressions",
               "Regression assertions — 007/008, 012, 018/019 (P0-D.3-5)",
               "Validate installer scripts in the built rootfs (P0 install-path admission)",
-              "Admit NSS kernel-module artifact identity (S3-08 artifact acceptance)",
               "Verify standard image formats and build complete bundle",
+              "Verify RD-02 capacity and U-19/U-20 post-build trust crypto (R14)",
+              "Admit NSS kernel-module artifact identity (S3-08 artifact acceptance)",
           ]
 
           errors = []
@@ -1178,23 +1169,19 @@ jobs:
           test "${#lifecycle_ssdk_sources[@]}" -eq 1
           lifecycle_dp_source=${lifecycle_dp_sources[0]}
           lifecycle_ssdk_source=${lifecycle_ssdk_sources[0]}
-          # The actual prepared SSDK41 must match the immutable reviewed41 tree.
-          # Original 40/39/38/legacy gates run on exact reverse-derived prefixes.
-          python3 "$GITHUB_WORKSPACE/.github/scripts/verify-ssdk-platform-resource.py" \
-            --source-root "$GITHUB_WORKSPACE/core-platform41-source" \
+          # R14.3: execute full SSDK r34 (054/055/056) & DP r11 (020) host suites
+          # directly on prepared trees, reverse cleanly with --fuzz=0 to exact
+          # SSDK41 (692) & DP10 (80), and run unmodified verify-ssdk-platform-resource.py.
+          python3 -B "$GITHUB_WORKSPACE/tools/rev02/verify_ssdk_r34.py" \
+            --source-root . \
+            --platform41-source-root "$GITHUB_WORKSPACE/core-platform41-source" \
             --accepted40-source-root "$GITHUB_WORKSPACE/core-platform40-source" \
             --accepted39-source-root "$GITHUB_WORKSPACE/core-accepted39-source" \
             --baseline-source-root "$GITHUB_WORKSPACE/core-accepted-source" \
-            --legacy-source-root "$GITHUB_WORKSPACE/core-legacy-source" --dp "$lifecycle_dp_source" \
+            --legacy-source-root "$GITHUB_WORKSPACE/core-legacy-source" \
+            --dp "$lifecycle_dp_source" \
             --ssdk "$lifecycle_ssdk_source" --cc cc \
             --output "$GITHUB_WORKSPACE/core-flow-evidence/mdio-lifecycle"
-
-        # BLOCKED (S2R-08 / AX6-30): the immutable platform41/MDIO contract and
-        # the 5 frozen prefix checkouts are pinned to the pre-054 SSDK tree.
-        # Landing patch 054 (S2R-01, SSDK r32) requires regenerating the
-        # contract/prefix files, which is outside this repair scope. Disabled
-        # steps are not counted as green gates.
-        if: ${{ false }}
       - name: Validate frozen NSS command input source and host regressions
         working-directory: ./openwrt
         run: |
@@ -1211,23 +1198,15 @@ jobs:
           find "$command_root" -maxdepth 3 -type f -path '*/linux-6.18.38/kernel/sysctl.c' -print0 > "$evidence/sysctl-paths.nul"
           mapfile -d '' command_sysctls < "$evidence/sysctl-paths.nul"
           test "${#command_sysctls[@]}" -eq 1
-          # The pre-gate itself runs the preserved DRV27 executable against
-          # the exact reverse-derived tree and immutable DRV27 checkout.
-          python3 "$GITHUB_WORKSPACE/.github/scripts/verify-nss-drv29.py" \
-            --source-root . --driver "${command_drivers[0]}" \
+          # R14.4: execute full DRV r35 (030-033 + 055-059) and Clients r30 host
+          # regressions against prepared trees and real Linux 6.18.38 kernel/sysctl.c.
+          python3 -B "$GITHUB_WORKSPACE/tools/rev02/verify_drv_r35.py" \
+            --source-root . \
             --drv27-source-root "$GITHUB_WORKSPACE/core-drv27-source" \
+            --driver "${command_drivers[0]}" \
+            --clients "${command_clients[0]}" \
             --kernel "${command_sysctls[0]%/kernel/sysctl.c}" --cc clang \
-            --output "$evidence/drv29"
-          python3 "$GITHUB_WORKSPACE/.github/scripts/verify-nss-command-inputs.py" \
-            --current-layers --legacy-source-root "$GITHUB_WORKSPACE/core-legacy-source" \
-            --source-root "$GITHUB_WORKSPACE/core-accepted-source" --driver "$evidence/drv29/root-host/driver25-prefix" --clients "${command_clients[0]}" --cc cc \
-            --output "$evidence/validation"
-
-        # BLOCKED (AX6-30): verify-nss-drv29.py still asserts the sealed DRV29
-        # firmware lock (SOURCE_QCA_NSS_DRV_PKG_RELEASE=29); the current lock is
-        # r30, so this gate fails by construction until the frozen DRV29
-        # contract is regenerated (S2R-08 / AX6-30, outside this scope).
-        if: ${{ false }}
+            --output "$evidence/drv35"
       - name: Regression assertions — 007/008, 012, 018/019 (P0-D.3-5)
         working-directory: ./openwrt
         run: |
@@ -1496,6 +1475,10 @@ jobs:
           bash -n image-verify/ax6-openclash-review
           cmp AX6-IPQ/files/usr/libexec/ax6-guard-trust image-verify/ax6-guard-trust
           bash -n image-verify/ax6-guard-trust
+          unsquashfs -cat "$rootfs" etc/uci-defaults/99a-ax6-secret-perms > image-verify/99a-ax6-secret-perms
+          cmp AX6-IPQ/files/etc/uci-defaults/99a-ax6-secret-perms image-verify/99a-ax6-secret-perms
+          sh -n image-verify/99a-ax6-secret-perms
+          awk '$NF == "squashfs-root/etc/uci-defaults/99a-ax6-secret-perms" { n++; if ($1 != "-rwxr-xr-x") bad=1 } END { exit (n != 1 || bad) }' image-verify/rootfs-files.txt
           for library in libc.so libgcc_s.so.1; do
             unsquashfs -cat "$rootfs" "lib/$library" > "image-verify/guard-$library"
           done
@@ -1635,6 +1618,7 @@ jobs:
             'etc/openclash/custom/openclash_custom_sniffer\.yaml' \
             'etc/uci-defaults/96-ax6-openclash-custom-fw-rt06' \
             'etc/uci-defaults/98-ax6-cronlog-defaults' \
+            'etc/uci-defaults/99a-ax6-secret-perms' \
             'sbin/nss-check' \
             'usr/libexec/ax6-nss-pbuf-classify' \
             'sbin/ax6-config-audit' \
@@ -2307,6 +2291,28 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+      - name: Verify RD-02 capacity and U-19/U-20 post-build trust crypto (R14)
+        if: env.VARIANT_TAG == 'STOCK'
+        env:
+          AX6_RELEASE_CLASS_GATE: ${{ inputs.release_class_gate }}
+        run: |
+          set -euo pipefail
+          rd02_args=(
+            capacity
+            --format-verification upload/bundle/FORMAT-VERIFICATION.json
+            --output core-flow-evidence/rd02-capacity.json
+          )
+          if [ "$AX6_RELEASE_CLASS_GATE" = "true" ]; then
+            rd02_args+=(--require-web-proven)
+          fi
+          python3 -B tools/rd02/rd02.py "${rd02_args[@]}"
+          mapfile -d '' sysupgrade_images < <(find upload/upgrade -maxdepth 1 -type f -name '*-squashfs-sysupgrade.bin' -print0)
+          test "${#sysupgrade_images[@]}" -eq 1
+          python3 -B tools/trust/test_trust_real_crypto.py \
+            --host-bin openwrt/staging_dir/host/bin \
+            --sysupgrade "${sysupgrade_images[0]}" \
+            --output core-flow-evidence/trust-crypto-verification.json
+
       - name: Package kmod for offline install
         run: |
           set -eo pipefail
@@ -2372,7 +2378,7 @@ jobs:
         with:
           name: AX6_CORE_FLOW_${{ github.sha }}
           path: core-flow-evidence/
-          if-no-files-found: ignore
+          if-no-files-found: error
           retention-days: 14
 
       - name: Upload kmod packages
