@@ -1449,13 +1449,22 @@ jobs:
           cmp AX6-IPQ/files/usr/share/firewall4/main.uc image-verify/main.uc
           unsquashfs -cat "$rootfs" usr/share/firewall4/templates/ruleset.uc > image-verify/ruleset.uc
           grep -Fq 'ct state established,related accept' image-verify/ruleset.uc
-          ! grep -Fq 'ct state vmap' image-verify/ruleset.uc
+          if grep -Fq 'ct state vmap' image-verify/ruleset.uc; then
+            echo "::error::firewall4 ruleset.uc still contains ct state vmap"
+            exit 1
+          fi
           unsquashfs -cat "$rootfs" www/luci-static/resources/view/firewall/forwards.js > image-verify/luci-fw-forwards.js
           unsquashfs -cat "$rootfs" www/luci-static/resources/view/firewall/rules.js > image-verify/luci-fw-rules.js
           grep -Fq "'%h'.format(name)" image-verify/luci-fw-forwards.js
           grep -Fq "'%h'.format(name)" image-verify/luci-fw-rules.js
-          ! grep -Eq 'hint:[[:space:]]*hosts\[v\.val\]' image-verify/luci-fw-forwards.js
-          ! grep -Eq 'hint:[[:space:]]*hosts\[v\.val\]' image-verify/luci-fw-rules.js
+          if grep -Eq 'hint:[[:space:]]*hosts\[v\.val\]' image-verify/luci-fw-forwards.js; then
+            echo "::error::luci-app-firewall forwards.js still has unescaped host hint"
+            exit 1
+          fi
+          if grep -Eq 'hint:[[:space:]]*hosts\[v\.val\]' image-verify/luci-fw-rules.js; then
+            echo "::error::luci-app-firewall rules.js still has unescaped host hint"
+            exit 1
+          fi
           unsquashfs -cat "$rootfs" usr/share/openclash/openclash_history_get.sh > image-verify/openclash-history
           python3 .github/scripts/inject-openclash-history-lock.py check image-verify/openclash-history
           workers=image-verify/openclash-workers
