@@ -169,19 +169,21 @@ def main(argv: list[str] | None = None) -> int:
                 shutil.copyfile(src, dst)
 
         # 3. Create two real-fwtool-signed copies of the newly built sysupgrade (never mutating original)
-        def make_signed_image(name: str, pub: Path, sec: Path, revision: str) -> tuple[Path, Path]:
+        def make_signed_image(name: str, pub: Path, sec: Path, revision: str) -> tuple[Path, Path, Path]:
             img = work / name
             stripped = work / (name + ".stripped")
             strip_signature_if_present(sysupgrade, stripped)
+            m2_path = work / (name + ".meta")
             if revision != built_rev:
                 m2 = dict(meta, version=dict(meta["version"], revision=revision))
-                m2_path = work / (name + ".meta")
                 m2_path.write_text(json.dumps(m2), encoding="utf-8")
                 img_plain = work / (name + ".plain")
                 plain_bytes = run_cmd([str(fwtool), "-q", "-T", "-i", "/dev/null", str(stripped)]).stdout
                 img_plain.write_bytes(plain_bytes)
                 run_cmd([str(fwtool), "-I", str(m2_path), str(img_plain)])
                 stripped = img_plain
+            else:
+                m2_path.write_text(json.dumps(meta), encoding="utf-8")
             sig = work / (name + ".sig")
             run_cmd([str(usign), "-S", "-s", str(sec), "-m", str(stripped), "-x", str(sig)], env=tool_env)
             if receipt["ucert_host_installed"]:
@@ -202,20 +204,27 @@ def main(argv: list[str] | None = None) -> int:
                 sig_blob = sig
             shutil.copyfile(stripped, img)
             run_cmd([str(fwtool), "-S", str(sig_blob), str(img)], env=tool_env)
-            return img, sig_blob
+            return img, sig_blob, m2_path
 
-        img_old, sig_old = make_signed_image("img-old.bin", pub_old, sec_old, built_rev)
-        img_new, sig_new = make_signed_image("img-new.bin", pub_new, sec_new, "r0-feedcafe")
+        img_old, sig_old, _ = make_signed_image("img-old.bin", pub_old, sec_old, built_rev)
+        img_new, sig_new, meta_new = make_signed_image("img-new.bin", pub_new, sec_new, "r0-feedcafe")
 
         # Unsigned image (real built sysupgrade guaranteed free of signature trailer)
         img_unsigned = work / "img-unsigned.bin"
         strip_signature_if_present(sysupgrade, img_unsigned)
 
-        # Corrupted payload image (signed with new key, then 1 byte flipped in body before trailer)
-        img_corrupt = work / "img-corrupt.bin"
+        # Bit-flipped image (invalidates fwtool trailer CRC32 -> fwtool -s rejects as missing-signature)
+        img_corrupt_crc = work / "img-corrupt-crc.bin"
         corrupt_bytes = bytearray(img_new.read_bytes())
         corrupt_bytes[64] ^= 0xFF
-        img_corrupt.write_bytes(bytes(corrupt_bytes))
+        img_corrupt_crc.write_bytes(bytes(corrupt_bytes))
+
+        # Re-framed different body with valid fwtool CRC32 carrying sig_new -> passes fwtool -s
+        # and forces real ucert/usign cryptographic signature rejection ("signature")!
+        img_diff_body = work / "img-diff-body.bin"
+        img_diff_body.write_bytes(b"different local test payload for cryptographic rejection\n")
+        run_cmd([str(fwtool), "-I", str(meta_new), str(img_diff_body)], env=tool_env)
+        run_cmd([str(fwtool), "-S", str(sig_new), str(img_diff_body)], env=tool_env)
 
         # Render test copy of real tools/trust/verify.sh pointing at temp root, clock, and real host tools.
         # Ubuntu /bin/sh is dash (no pipefail); OpenWrt target /bin/sh is BusyBox ash (supports pipefail).
@@ -278,10 +287,13 @@ def main(argv: list[str] | None = None) -> int:
         write_policy("overlap")
         trial("u20_overlap_old", img_old)
         trial("u20_overlap_new", img_new)
-        trial("u19_corrupted_payload", img_corrupt, "policy")
-        # Even if policy mistakenly whitelists corrupted digest, real usign signature MUST reject
-        write_policy("overlap", edit=lambda s: s.replace(sha(img_new), sha(img_corrupt)))
-        trial("u19_corrupted_signed_body", img_corrupt, "signature")
+        trial("u19_corrupted_payload", img_corrupt_crc, "policy")
+        # Even if policy mistakenly whitelists bit-flipped digest, real fwtool trailer CRC32 MUST reject
+        write_policy("overlap", edit=lambda s: s.replace(sha(img_new), sha(img_corrupt_crc)))
+        trial("u19_bitflip_crc_corrupted", img_corrupt_crc, "missing-signature")
+        # Even if policy mistakenly whitelists re-framed different body (valid fwtool CRC32), real ucert/usign MUST reject
+        write_policy("overlap", edit=lambda s: s.replace(sha(img_new), sha(img_diff_body)))
+        trial("u19_different_signed_body", img_diff_body, "signature")
         # Even if policy mistakenly whitelists unsigned digest, real fwtool MUST reject missing-signature
         write_policy("overlap", edit=lambda s: s.replace(sha(img_new), sha(img_unsigned)))
         trial("u19_unsigned_image", img_unsigned, "missing-signature")
