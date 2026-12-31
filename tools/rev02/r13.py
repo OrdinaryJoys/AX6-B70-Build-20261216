@@ -15,18 +15,18 @@ import candidate as r5
 import check as host
 from candidate import checked, direct, identity, inventory, require
 
-SOURCE = '918bb0dfc0ff5050a7abeed68552ffb0c8188490'
-LOCK = 'c37b46cbde0bd481b619dcca8a5fb406752705e14b81761d0244b5a4e42989c9'
-MANIFEST = 'bdf3cd057fde1841e8d45c644a424d88b83c6ee6afc659f2865fbed2565e88f4'
+SOURCE = '628f6267cacf210de433acecced8c22621c283a5'
+LOCK = '9b53932e780d61d3fb8bf7088095008eda198eeaa25c15998a70a2ebbc370ad8'
+MANIFEST = 'c9813744f5945ead976d8d2565f68a3306994227e7173a7b0042990bcb3c6bcc'
 ECM = 'qca-nss-ecm'
 PATCH = '032-ecm-ax6-guard-boot-fence-and-observed-retire.patch'
-ECM_TREE = '6c995e915c29974e60af3e8c4573e960596fe297a909455a4f6a3a90a2e066cc'
+ECM_TREE = '588233e966443a4023c289b37acbe150698e7e18686a65f4daead9c0872c0965'
 # Full Git content + executable bit for all five package trees (172 files).
 SOURCES = {
     'qca-nss-clients': '34753dea245c6fe05220d0caf85e68ae77d9a66052fd37eb291f2a784deed153',
     'qca-nss-dp': '696da0f8c32d87dcc0736aded9811ac0968bce44ed8bf7add0d4ce184358650f',
     'qca-nss-drv': '418f823b4de923e7238869a3dc92efe4529ae2ba063edc95760678b48f1935ca',
-    ECM: 'c1b0a76b343b2d121b0116199ab671c1ad9707764d6fe1c2bac255904e12e3fd',
+    ECM: '28d630cc6ba64a1e5d2e0e57ddc809060aa9e83bd4cdf43103220cf7e177545d',
     'qca-ssdk': '2af7683c53bea31aca8d1432943bea264a00f21609300381792f0b6651f7fed3',
 }
 
