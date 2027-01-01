@@ -11,9 +11,11 @@ import threading
 import time
 
 # Upstream services and LAN proxy/DNS ports close even if userspace disappears.
-# IPv6 neighbor discovery and the independent admin path remain available.
+# IPv6 neighbor discovery, DHCP/NTP keepalive, ZeroTier underlay (still bound
+# by ax6_guard_net), and the independent admin path remain available.
 def closed_table(wan):
-    if type(wan) is not str or not re.fullmatch('[a-z][a-z0-9_-]{0,14}',wan) or wan=='lo':
+    if (type(wan) is not str or not re.fullmatch('[a-z][a-z0-9_.-]{0,14}', wan)
+            or wan == 'lo' or '..' in wan or wan.endswith('.')):
         raise ValueError('uplink')
     return f"""destroy table inet ax6_service_lease
 table inet ax6_service_lease {{
@@ -24,6 +26,10 @@ table inet ax6_service_lease {{
   iifname "lo" return
   meta l4proto @alive return
   meta l4proto {{ tcp, udp }} th dport {{ 53,7890,7892 }} counter name stopped drop
+  iifname "{wan}" udp sport 67 udp dport 68 return
+  iifname "{wan}" udp sport 547 udp dport 546 return
+  iifname "{wan}" ct direction reply ct state established udp sport 123 return
+  iifname "{wan}" udp sport 9993 udp dport 9993 return
   iifname "{wan}" tcp sport 853 ct direction reply ct state established return
   iifname "{wan}" meta l4proto {{ tcp, udp }} counter name stopped drop
  }}
@@ -36,6 +42,10 @@ table inet ax6_service_lease {{
  chain outgoing {{
   type filter hook output priority -16; policy accept;
   oifname "lo" return
+  oifname "{wan}" meta skuid 0 udp sport 68 udp dport 67 return
+  oifname "{wan}" meta skuid 0 udp sport 546 udp dport 547 return
+  oifname "{wan}" meta skuid 0 ct direction original udp dport 123 return
+  oifname "{wan}" meta skuid 0 udp sport 9993 udp dport 9993 return
   oifname "{wan}" meta skuid 51952 tcp dport 853 ct direction original return
   meta l4proto @alive return
   meta l4proto {{ tcp, udp }} th sport {{ 53,7890,7892 }} counter name stopped drop

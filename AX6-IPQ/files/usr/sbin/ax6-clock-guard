@@ -1,0 +1,148 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# RT-GE-01: Monotonic wall-clock floor guard preventing unauthenticated
+# BusyBox ntpd (UDP/123) rollback below CORE_BUILD_EPOCH (1791776654) or
+# crazy future spoofing above 2100-01-01 (4102444800).
+# Strict POSIX sh (zero bashisms, zero Python dependency).
+set -eu
+
+CORE_BUILD_EPOCH=1791776654
+MAX_SANE_EPOCH=4102444800
+MAX_BACKWARD_STEP=300
+FLOOR_FILE="${AX6_CLOCK_FLOOR_FILE:-/tmp/ax6-clock-floor}"
+LOCK_FILE="${AX6_CLOCK_LOCK_FILE:-/tmp/ax6-clock-floor.lock}"
+
+log_msg() {
+    if command -v logger >/dev/null 2>&1; then
+        logger -t ax6-clock-guard -p user.warning "$*" 2>/dev/null || true
+    fi
+}
+
+read_uptime_sec() {
+    if [ -n "${AX6_CLOCK_UPTIME:-}" ]; then
+        printf '%s\n' "$AX6_CLOCK_UPTIME"
+        return 0
+    fi
+    if [ -r /proc/uptime ]; then
+        awk '{print int($1)}' /proc/uptime
+    else
+        printf '0\n'
+    fi
+}
+
+read_now_epoch() {
+    if [ -n "${AX6_CLOCK_NOW:-}" ]; then
+        printf '%s\n' "$AX6_CLOCK_NOW"
+    else
+        date -u +%s
+    fi
+}
+
+apply_clock_clamp() {
+    _acc_target="$1"
+    if [ -n "${AX6_CLOCK_SET_CMD:-}" ]; then
+        "$AX6_CLOCK_SET_CMD" "$_acc_target"
+    else
+        date -u -s "@$_acc_target" >/dev/null 2>&1 || return 1
+    fi
+}
+
+write_floor() {
+    _wf_epoch="$1"
+    _wf_up="$2"
+    if [ -L "$FLOOR_FILE" ]; then
+        rm -f "$FLOOR_FILE"
+    fi
+    _wf_dir=$(dirname "$FLOOR_FILE")
+    [ -d "$_wf_dir" ] && [ ! -L "$_wf_dir" ] || return 1
+    _wf_tmp="${FLOOR_FILE}.tmp.$$"
+    rm -f "$_wf_tmp"
+    printf '%s %s\n' "$_wf_epoch" "$_wf_up" > "$_wf_tmp"
+    chmod 0600 "$_wf_tmp"
+    mv "$_wf_tmp" "$FLOOR_FILE"
+}
+
+enforce_floor() {
+    _ef_reason="${1:-check}"
+    _ef_saved_epoch=""
+    _ef_saved_up=""
+    _ef_extra=""
+
+    _ef_now=$(read_now_epoch)
+    _ef_up=$(read_uptime_sec)
+    case "$_ef_now" in ''|*[!0-9]*) _ef_now=0 ;; esac
+    case "$_ef_up" in ''|*[!0-9]*) _ef_up=0 ;; esac
+
+    _ef_min="$CORE_BUILD_EPOCH"
+    _ef_proj="$CORE_BUILD_EPOCH"
+
+    if [ -f "$FLOOR_FILE" ] && [ ! -L "$FLOOR_FILE" ]; then
+        if read -r _ef_saved_epoch _ef_saved_up _ef_extra < "$FLOOR_FILE" 2>/dev/null; then
+            if [ -z "$_ef_extra" ]; then
+                case "$_ef_saved_epoch:$_ef_saved_up" in
+                    :*|*:|*[!0-9:]*) _ef_saved_epoch=""; _ef_saved_up="" ;;
+                    *)
+                        if [ "$_ef_saved_epoch" -ge "$CORE_BUILD_EPOCH" ] && [ "$_ef_saved_epoch" -le "$MAX_SANE_EPOCH" ]; then
+                            if [ "$_ef_up" -ge "$_ef_saved_up" ]; then
+                                _ef_delta=$((_ef_up - _ef_saved_up))
+                                _ef_proj=$((_ef_saved_epoch + _ef_delta))
+                            else
+                                _ef_proj="$_ef_saved_epoch"
+                            fi
+                            if [ "$_ef_proj" -gt "$MAX_SANE_EPOCH" ]; then
+                                _ef_proj="$MAX_SANE_EPOCH"
+                            fi
+                            if [ "$((_ef_proj - MAX_BACKWARD_STEP))" -gt "$_ef_min" ]; then
+                                _ef_min=$((_ef_proj - MAX_BACKWARD_STEP))
+                            fi
+                        fi
+                        ;;
+                esac
+            fi
+        fi
+    fi
+
+    if [ "$_ef_now" -lt "$_ef_min" ]; then
+        _ef_clamp="$_ef_min"
+        if [ "$_ef_proj" -gt "$_ef_clamp" ]; then
+            _ef_clamp="$_ef_proj"
+        fi
+        log_msg "reason=${_ef_reason} rollback blocked: wall=${_ef_now} < floor=${_ef_min}; clamping to ${_ef_clamp}"
+        apply_clock_clamp "$_ef_clamp"
+        write_floor "$_ef_clamp" "$_ef_up"
+        printf 'CLAMPED_ROLLBACK %s -> %s\n' "$_ef_now" "$_ef_clamp"
+        return 0
+    fi
+
+    if [ "$_ef_now" -gt "$MAX_SANE_EPOCH" ]; then
+        _ef_clamp="$_ef_proj"
+        log_msg "reason=${_ef_reason} future spoof blocked: wall=${_ef_now} > max=${MAX_SANE_EPOCH}; clamping to ${_ef_clamp}"
+        apply_clock_clamp "$_ef_clamp"
+        write_floor "$_ef_clamp" "$_ef_up"
+        printf 'CLAMPED_FUTURE %s -> %s\n' "$_ef_now" "$_ef_clamp"
+        return 0
+    fi
+
+    write_floor "$_ef_now" "$_ef_up"
+    printf 'OK %s\n' "$_ef_now"
+}
+
+run_locked() {
+    _rl_reason="${1:-check}"
+    if command -v flock >/dev/null 2>&1; then
+        exec 9>>"$LOCK_FILE"
+        flock -w 5 9 || return 1
+        enforce_floor "$_rl_reason"
+        flock -u 9 2>/dev/null || true
+    else
+        enforce_floor "$_rl_reason"
+    fi
+}
+
+case "${1:-check}" in
+    boot|ntp|check) run_locked "$1" ;;
+    *)
+        printf 'usage: ax6-clock-guard <boot|ntp|check>\n' >&2
+        exit 64
+        ;;
+esac

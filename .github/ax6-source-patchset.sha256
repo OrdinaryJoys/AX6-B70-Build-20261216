@@ -146,12 +146,13 @@ e924566e22f5c411110bb34b663ffaa67332c072cf18e8536567cf7212caa8e4  package/libs/o
 b0d00a92ea689c2a240320a7766f8c8df62a18edb3c74e7bbbfe4e2bc7d6b6d6  package/libs/ustream-ssl/Makefile
 25cbd4a4add532a70e8dda13cd7b28bb331663614dd752f5aacf3c5d421d0c39  package/libs/ustream-ssl/patches/001-ustream-ssl-stop-connect-attempts-after-the-stream-w.patch
 50b4beda1d15307a7efeb99d328c02ed26487f0e8b2941637b72ebfcc0599536  package/libs/ustream-ssl/patches/002-ustream-ssl-do-not-send-pending-data-to-a-peer-rejec.patch
-0fbb671390eb911b66da0c76b97ee4cf643140d19ea86ded68818a4274e32f8e  package/network/config/firewall4/Makefile
+83fdfcdb5efe32260761834eaeda9a43731892ebb19a788acb8947de83c98aaf  package/network/config/firewall4/Makefile
 e408f4c771fc47395052af7bab163429402e903dfc8c1e2389fba38ad4633031  package/network/config/firewall4/patches/001-firewall4-add-support-for-fullcone-nat.patch
 ae4c2be898a56724fd75691d493cf993fb0097f10916bf0fc2bdf53be9e481c9  package/network/config/firewall4/patches/002-fw4-keep-active-rules-on-render-failure.patch
 a08791417f3535515642f4ed2b0864fbbdbdd650e0e16fa25a239a38e287fde2  package/network/config/firewall4/patches/003-fw4-publish-state-after-commit.patch
 140fab5921f44a2a0e36754e36fb0ef3fe1b550c9e878c545e4ac181ce09d564  package/network/config/firewall4/patches/004-fw4-reload-force-ubus.patch
 7f9a359642f20ff1daecce2cb5874eac99c542dbd4c58341b730a67c9a2c3925  package/network/config/firewall4/patches/005-fw4-keep-established-state-matching-live-on-restart.patch
+bc8e5359539e4bf8d2a3e8ee66eac7a8383605ac22a3bfa71556c46fc6b634ed  package/network/config/firewall4/patches/006-fw4-config-drop-unsolicited-and-excess-icmpv6.patch
 4bd960dbae19c1fffcfde641d533a61ae0f295859bc8f30a5a9b7d000e573a32  package/network/config/netifd/Makefile
 3361874fbb6eede803f529bcdc81975bc44f985af83ef37474d2a564dbc29b95  package/network/config/netifd/patches/100-625425e.patch
 2c43aebcd5cd44ae917f506c1a1e6bccec419aff66e9852c14e55f7c9bf985d4  package/network/config/netifd/patches/101-a8b101f.patch

@@ -57,7 +57,7 @@ def verify(root, mode, tree):
         require(sha(tree / n) == h, n)
         seen.add(n)
     if mode == 'stage':
-        require(len(seen) == 897, 'post count')
+        require(len(seen) == 898, 'post count')
         require(read(tree/'version.date') == (d['AX6_SOURCE_DATE_EPOCH']+'\n').encode(), 'wrong epoch')
         meta = variables(tree/'.openclash-build.env')
         for k in ['OPENCLASH_ACTUAL_COMMIT','OPENCLASH_RESOLVED_COMMIT','OPENCLASH_CORE_COMMIT',

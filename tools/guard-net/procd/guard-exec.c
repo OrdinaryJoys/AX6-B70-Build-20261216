@@ -23,15 +23,18 @@
 #define RESOLVER 51952
 extern char **environ;
 
-// Lower bound from the pinned core build (2026-10-12 03:44:14 UTC).
+// Lower bound from the pinned core build (2026-10-12 03:44:14 UTC) and upper
+// sanity ceiling (2100-01-01 00:00:00 UTC) against NTP rollback/future spoofing.
 // Older wall dates can panic in xhttp package init, even for -v or -t.
 // Not a trusted time source. Never set system time from this process.
 #define CORE_BUILD_EPOCH 1791776654LL
+#define CORE_MAX_SANE_EPOCH 4102444800LL
 static int core_clock_ok(void)
 {
     struct timespec actual;
     return clock_gettime(CLOCK_REALTIME, &actual) == 0 &&
-        actual.tv_sec >= CORE_BUILD_EPOCH;
+        actual.tv_sec >= CORE_BUILD_EPOCH &&
+        actual.tv_sec <= CORE_MAX_SANE_EPOCH;
 }
 
 static int match_id(unsigned expected)

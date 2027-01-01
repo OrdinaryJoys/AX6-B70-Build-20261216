@@ -245,6 +245,7 @@ jobs:
           python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tools/guard/test_policy.py
           python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-r15-remediation.py
           python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-r16-wave1-slimming.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-r16-wave2a-profile-residuals.py
           python3 -B tools/bn06/test_bn06.py
           bash AX6-IPQ/tests/test-ax6-perf-fixture.sh
           bash AX6-IPQ/tests/test-ax6-perf-tool-hardening.sh

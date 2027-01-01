@@ -47,9 +47,9 @@ def checked(doc, compile_checked):
     require(type(batch) is bytes and batch.startswith(b'# AX6NET1 version '), 'compiler')
     head, *rows = doc.decode('ascii').splitlines()
     _, ver, dns, mode, *uplink = head.split()
-    # A change of private transport is a new physical coverage decision.
-    # Incremental role transitions cannot add or change underlay peers.
-    uplink.extend(row for row in rows if row.startswith('Z '))
+    # A change of private transport or multi-egress endpoints is a new physical
+    # coverage decision. Incremental role transitions cannot alter them.
+    uplink.extend(row for row in rows if row.startswith(('Z ', 'E ')))
     ports = frozenset(row.split()[1] for row in rows if row.startswith('B '))
     devices = {}
     for row in rows:

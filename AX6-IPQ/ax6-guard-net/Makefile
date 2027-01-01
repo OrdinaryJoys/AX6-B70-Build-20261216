@@ -39,4 +39,15 @@ define Package/ax6-guard-net/install
 	$(CP) ./runtime/. $(1)/usr/lib/ax6-guard/
 	chmod 0700 $(1)/usr/sbin/ax6-guard-* $(1)/usr/lib/ax6-guard
 endef
+
+define Package/ax6-guard-net/postinst
+#!/bin/sh
+if [ -n "$${IPKG_INSTROOT}" ] && [ -f "$${IPKG_INSTROOT}/usr/lib/opkg/info/luci-app-openclash.list" ]; then
+	cnt=$$(LC_ALL=C sort "$${IPKG_INSTROOT}/usr/lib/opkg/info/luci-app-openclash.list" | wc -l | tr -d ' ') || exit 1
+	sha=$$(LC_ALL=C sort "$${IPKG_INSTROOT}/usr/lib/opkg/info/luci-app-openclash.list" | sha256sum | awk '{print $$1}') || exit 1
+	printf '%s %s\n' "$$cnt" "$$sha" > "$${IPKG_INSTROOT}/etc/ax6-openclash-inventory.sha256" || exit 1
+	chmod 0644 "$${IPKG_INSTROOT}/etc/ax6-openclash-inventory.sha256" || exit 1
+fi
+exit 0
+endef
 $(eval $(call BuildPackage,ax6-guard-net))

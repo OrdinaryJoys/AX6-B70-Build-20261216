@@ -7,9 +7,16 @@ raise unless v["dns"].is_a?(Hash)
 groups = v.fetch("proxy-groups", [])
 raise unless groups.is_a?(Array) && groups.all? { |g| g.is_a?(Hash) }
 
-# V25: DoT fix + fb fix + rules. No DNS server replacement.
+# V25 + R16-E: DoT fix + fb fix + strip any residual #skip-cert-verify=true so
+# sanitized subscriptions satisfy ax6-stage.rb strict TLS URL enforcement.
 doh = {"tls://223.5.5.5#skip-cert-verify=true"=>"https://223.5.5.5/dns-query","tls://dot.pub#skip-cert-verify=true"=>"https://dns.alidns.com/dns-query","tls://dns.alidns.com#skip-cert-verify=true"=>"https://dns.alidns.com/dns-query","tls://dns.adguard.com:853"=>"https://dns.adguard.com/dns-query","tls://8.8.4.4:853"=>"https://dns.google/dns-query","tls://8.8.8.8:853"=>"https://dns.google/dns-query","tls://1.1.1.1:853"=>"https://cloudflare-dns.com/dns-query","tls://1.0.0.1:853"=>"https://cloudflare-dns.com/dns-query"}
-["nameserver","proxy-server-nameserver","fallback"].each{|s| next unless v["dns"][s].is_a?(Array); v["dns"][s].map!{|e| doh[e.to_s.strip] || e}}
+["nameserver","proxy-server-nameserver","fallback","default-nameserver"].each do |s|
+  next unless v["dns"][s].is_a?(Array)
+  v["dns"][s].map! do |e|
+    mapped = doh[e.to_s.strip] || e.to_s
+    mapped.gsub(/#skip-cert-verify=true/i, "")
+  end
+end
 
 v["profile"]||={}
 v["profile"]["store-selected"]=true

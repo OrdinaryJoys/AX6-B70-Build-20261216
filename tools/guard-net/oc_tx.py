@@ -13,11 +13,14 @@ RAW=ROOT/'config'
 STATE=RAW/'.ax6-transaction'
 LIMIT=4*1024*1024
 CORE_BUILD_EPOCH = 1791776654
+CORE_MAX_SANE_EPOCH = 4102444800
 
 def require_clock():
-    # Only a necessary floor. Deadlines remain in the original monotonic domain.
-    if time.time_ns() < CORE_BUILD_EPOCH * 1_000_000_000:
-        raise RuntimeError('OpenClash clock precedes pinned core build')
+    # Necessary floor + upper sanity ceiling against unauthenticated NTP spoofing.
+    # Deadlines remain in the original monotonic domain.
+    now_ns = time.time_ns()
+    if now_ns < CORE_BUILD_EPOCH * 1_000_000_000 or now_ns > CORE_MAX_SANE_EPOCH * 1_000_000_000:
+        raise RuntimeError('OpenClash clock outside safe bounds')
 
 
 

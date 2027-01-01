@@ -1,0 +1,123 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# AX6 explicit deployment profile controller (R16-E): Profile P vs Profile Z.
+# Strict POSIX sh (zero bashisms, zero Python dependency).
+set -eu
+
+CONF="${AX6_PROFILE_CONF:-/etc/ax6-profile.conf}"
+ROM_DIR="${AX6_ROM_DIR:-/rom/etc}"
+FLOOR_FILE="${AX6_CLOCK_FLOOR_FILE:-/tmp/ax6-clock-floor}"
+CORE_BUILD_EPOCH=1791776654
+MAX_SANE_EPOCH=4102444800
+
+read_profile() {
+    _rp_val=""
+    if [ -f "$CONF" ] && [ ! -L "$CONF" ]; then
+        _rp_val=$(awk -F= '/^AX6_PROFILE=[PZ]$/ {v=$2} END {print v}' "$CONF" 2>/dev/null || true)
+    fi
+    case "$_rp_val" in
+        P|Z) printf '%s\n' "$_rp_val" ;;
+        *) printf 'Z\n' ;;
+    esac
+}
+
+anchor_status() {
+    _as_file="$ROM_DIR/$1"
+    if [ -f "$_as_file" ] && [ ! -L "$_as_file" ] && [ -s "$_as_file" ]; then
+        printf 'PRESENT'
+    else
+        printf 'ABSENT'
+    fi
+}
+
+cmd_set() {
+    _cs_target="${1:-}"
+    case "$_cs_target" in
+        P|Z) ;;
+        *)
+            printf 'usage: ax6-profile-ctl set <P|Z>\n' >&2
+            return 64
+            ;;
+    esac
+    if [ -L "$CONF" ]; then
+        printf 'ax6-profile-ctl: refusing symlink %s\n' "$CONF" >&2
+        return 1
+    fi
+    _cs_dir=$(dirname "$CONF")
+    [ -d "$_cs_dir" ] && [ ! -L "$_cs_dir" ] || return 1
+    _cs_tmp="${CONF}.ax6tmp.$$"
+    rm -f "$_cs_tmp"
+    {
+        printf '# AX6 Deployment Profile Configuration (R16-E)\n'
+        printf '# Z = Dual-Signed Zero-Trust Guard V2 | P = Home Autonomous Mode\n'
+        printf 'AX6_PROFILE=%s\n' "$_cs_target"
+    } > "$_cs_tmp"
+    chmod 0644 "$_cs_tmp"
+    mv "$_cs_tmp" "$CONF"
+    printf 'profile=%s\n' "$_cs_target"
+}
+
+cmd_status() {
+    _st_prof=$(read_profile)
+    if [ "$_st_prof" = "P" ]; then
+        _st_desc="home-autonomous"
+    else
+        _st_desc="dual-signed-zero-trust"
+    fi
+    _st_now="${AX6_CLOCK_NOW:-$(date -u +%s)}"
+    _st_clock_ok=0
+    case "$_st_now" in
+        ''|*[!0-9]*) _st_now=0 ;;
+        *)
+            if [ "$_st_now" -ge "$CORE_BUILD_EPOCH" ] && [ "$_st_now" -le "$MAX_SANE_EPOCH" ]; then
+                _st_clock_ok=1
+            fi
+            ;;
+    esac
+    _st_floor="ABSENT"
+    if [ -f "$FLOOR_FILE" ] && [ ! -L "$FLOOR_FILE" ] && [ -s "$FLOOR_FILE" ]; then
+        _st_floor="ACTIVE"
+    fi
+    _st_inv=$(anchor_status "ax6-openclash-inventory.sha256")
+    _st_auth=$(anchor_status "ax6-guard-authority.pub")
+    _st_wit=$(anchor_status "ax6-guard-witness.pub")
+    _st_upd=$(anchor_status "ax6-openclash-update.pub")
+    _st_app=$(anchor_status "ax6-openclash-approved-v2.sha256")
+    if [ "$_st_auth" = "PRESENT" ] && [ "$_st_wit" = "PRESENT" ] && [ "$_st_upd" = "PRESENT" ]; then
+        _st_trust="PROVISIONED"
+    else
+        _st_trust="UNSIGNED_CI_BUILD"
+    fi
+    printf 'profile=%s\n' "$_st_prof"
+    printf 'mode_description=%s\n' "$_st_desc"
+    printf 'clock_epoch=%s\n' "$_st_now"
+    printf 'clock_floor_ok=%s\n' "$_st_clock_ok"
+    printf 'clock_floor_state=%s\n' "$_st_floor"
+    printf 'anchor_openclash_inventory=%s\n' "$_st_inv"
+    printf 'anchor_guard_authority=%s\n' "$_st_auth"
+    printf 'anchor_guard_witness=%s\n' "$_st_wit"
+    printf 'anchor_openclash_update=%s\n' "$_st_upd"
+    printf 'anchor_openclash_approved_v2=%s\n' "$_st_app"
+    printf 'trust_state=%s\n' "$_st_trust"
+
+    if [ "${1:-status}" = "audit" ]; then
+        if [ "$_st_clock_ok" != "1" ]; then
+            return 3
+        fi
+        if [ "$_st_prof" = "Z" ] && [ "$_st_trust" != "PROVISIONED" ]; then
+            return 2
+        fi
+    fi
+    return 0
+}
+
+case "${1:-status}" in
+    get) read_profile ;;
+    set) cmd_set "${2:-}" ;;
+    status) cmd_status status ;;
+    audit) cmd_status audit ;;
+    *)
+        printf 'usage: ax6-profile-ctl <status|get|set P|set Z|audit>\n' >&2
+        exit 64
+        ;;
+esac

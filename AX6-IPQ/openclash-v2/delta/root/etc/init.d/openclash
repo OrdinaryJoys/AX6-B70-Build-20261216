@@ -335,6 +335,25 @@ ax6_core_wait()
 
 ax6_profile()
 {
+   case "${AX6_PROFILE:-Z}" in
+      P)
+         [ "$small_flash_memory" = 0 ] && [ -z "$OIX_TOKEN$OIX_PARAMS$SECRET_KEY" ] &&
+            [ "$smart_enable" = 0 ] && [ -z "$en_mode_tun" ] &&
+            [ "$dns_port" = 7874 ] &&
+            [ "$proxy_port" = 7892 ] && [ "$http_port" = 7890 ] || return 1
+         case "$en_mode" in redir-host|fake-ip) ;; *) return 1 ;; esac
+         case "${enable_udp_proxy:-0}" in 0|1) ;; *) return 1 ;; esac
+         case "${enable_v6_udp_proxy:-0}" in 0|1) ;; *) return 1 ;; esac
+         case "${ipv6_mode:-0}" in 0|1) ;; *) return 1 ;; esac
+         case "${router_self_proxy:-0}" in 0|1) ;; *) return 1 ;; esac
+         case "${enable_redirect_dns:-0}" in 0|1) ;; *) return 1 ;; esac
+         case "$core_type" in ''|Meta) ;; *) return 1 ;; esac
+         case "$AX6_GUARD_MODE" in proxy|redirect|autonomous) ;; *) return 1 ;; esac
+         return 0
+         ;;
+      Z) ;;
+      *) return 1 ;;
+   esac
    [ "$small_flash_memory" = 0 ] && [ -z "$OIX_TOKEN$OIX_PARAMS$SECRET_KEY" ] &&
       [ "$smart_enable" = 0 ] && [ -z "$en_mode_tun" ] &&
       [ "$en_mode" = redir-host ] && [ "$enable_udp_proxy" = 0 ] &&
@@ -714,6 +733,14 @@ get_config()
    # The controller secret is read only by the final local renderer.
    cn_port=$(uci_get_config "cn_port")
    AX6_GUARD_MODE=$(uci_get_config "ax6_guard_mode" || echo redirect)
+   if [ -z "${AX6_PROFILE:-}" ]; then
+      AX6_PROFILE=Z
+      if [ -f /etc/ax6-profile.conf ] && [ ! -L /etc/ax6-profile.conf ]; then
+         ax6_prof_val=$(awk -F= '/^AX6_PROFILE=[PZ]$/ {v=$2} END {print v}' /etc/ax6-profile.conf 2>/dev/null)
+         [ "$ax6_prof_val" = "P" ] && AX6_PROFILE=P
+      fi
+   fi
+   export AX6_PROFILE
    proxy_port=$(uci_get_config "proxy_port")
    tproxy_port=$(uci_get_config "tproxy_port" || echo 7895)
    proxy_mode=$(uci_get_config "proxy_mode")

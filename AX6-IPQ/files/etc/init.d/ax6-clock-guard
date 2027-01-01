@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+# RT-GE-01: Establish monotonic wall-clock floor before ax6-guard-v2 (START=18).
+# shellcheck shell=ash
+# shellcheck disable=SC2034
+START=13
+
+start() {
+    [ -x /usr/sbin/ax6-clock-guard ] || return 0
+    /usr/sbin/ax6-clock-guard boot >/dev/null 2>&1 || true
+}

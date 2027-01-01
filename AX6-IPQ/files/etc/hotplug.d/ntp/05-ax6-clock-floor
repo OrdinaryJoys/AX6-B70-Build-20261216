@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# RT-GE-01: Guard against unauthenticated BusyBox ntpd rollback on NTP events.
+case "${ACTION:-}" in
+    step|stratum|unsync)
+        [ -x /usr/sbin/ax6-clock-guard ] && /usr/sbin/ax6-clock-guard ntp >/dev/null 2>&1 || true
+        ;;
+esac

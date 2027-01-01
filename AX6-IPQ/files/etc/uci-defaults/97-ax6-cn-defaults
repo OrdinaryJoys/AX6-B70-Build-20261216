@@ -23,6 +23,7 @@ if [ "$apply_ntp" = "1" ]; then
     uci -q add_list system.ntp.server='cn.pool.ntp.org'
     uci -q set system.ntp.enabled='1'
     uci -q set system.ntp.enable_server='0'
+    uci -q set system.ntp.use_dhcp='0'
     uci -q set system.@system[0].timezone='CST-8'
     uci -q set system.@system[0].zonename='Asia/Shanghai'
     uci -q commit system

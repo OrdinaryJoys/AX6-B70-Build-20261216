@@ -11,6 +11,7 @@
 #define MAX_PORT 32
 #define MAX_DOC 24576
 #define MAX_PEERS 32
+#define MAX_EGRESS 64
 #define N(a) (sizeof(a)/sizeof((a)[0]))
 
 enum role { ADMIN, WORK, IOT, GUEST, REMOTE, SERVICE, PENDING, ROLES };
@@ -22,13 +23,18 @@ struct device {
     unsigned role;
     bool active;
 };
+struct egress_ep {
+    const char *ip;
+    unsigned k, target, proto, port; /* target: 0=dns 1=proxy; proto: 0=tcp 1=udp */
+};
 static struct {
     char doc[MAX_DOC+2], *wan, *cloud[2], *port[MAX_PORT];
     uint32_t version;
     bool dns, direct, proxy, redirect;
     struct device dev[MAX_DEV];
     struct { const char *local, *peer; unsigned k; } zt[MAX_PEERS];
-    unsigned peers;
+    struct egress_ep eg[MAX_EGRESS];
+    unsigned peers, egresses;
     size_t devices, ports;
     unsigned live[ROLES], counts[ROLES];
 } p;
@@ -101,7 +107,7 @@ static bool header(char **a)
 }
 static bool append_device(char **a)
 {
-    if (p.devices==MAX_DEV || p.ports || p.peers || !name(a[1],24) || !iface_name(a[4],15) ||
+    if (p.devices==MAX_DEV || p.ports || p.peers || p.egresses || !name(a[1],24) || !iface_name(a[4],15) ||
         equal(a[4],p.wan) || !unicast_mac(a[5])) return false;
     unsigned role=0;
     while (role<ROLES && !equal(a[2],roles[role])) role++;
@@ -123,7 +129,7 @@ static bool append_device(char **a)
 }
 static bool append_port(char *s)
 {
-    if (p.peers || p.ports==MAX_PORT || !iface_name(s,15) || equal(s,p.wan)) return false;
+    if (p.peers || p.egresses || p.ports==MAX_PORT || !iface_name(s,15) || equal(s,p.wan)) return false;
     for (unsigned i=0;i<p.devices;i++) if (equal(s,p.dev[i].iface)) return false;
     for (unsigned i=0;i<p.ports;i++) if (equal(s,p.port[i])) return false;
     p.port[p.ports++]=s;
@@ -149,7 +155,7 @@ static bool private_ip(const char *a, unsigned k)
 static bool append_peer(char **a)
 {
     unsigned k=equal(a[1],"6"), n=p.peers;
-    if ((!k && !equal(a[1],"4")) || !p.proxy || !p.counts[REMOTE] ||
+    if (p.egresses || (!k && !equal(a[1],"4")) || !p.proxy || !p.counts[REMOTE] ||
         n==MAX_PEERS || !private_ip(a[2],k) || !private_ip(a[3],k) ||
         equal(a[2],a[3]) || equal(p.cloud[k],a[2]) || equal(p.cloud[k],a[3]))
         return false;
@@ -163,6 +169,38 @@ static bool append_peer(char **a)
     p.zt[n].local=a[2];
     p.zt[n].peer=a[3];
     p.peers++;
+    return true;
+}
+/* Optional multi-endpoint egress records (R16-E):
+ *   E <4|6> <proxy|dns> <tcp|udp> <canonical-ip> <port>
+ * Eliminates the single-cloud-IP :443/:853 bottleneck while preserving strict
+ * per-UID, per-protocol, per-port allowlisting on WAN. */
+static bool parse_port(const char *s, unsigned *out)
+{
+    if (!s || !*s || s[0]=='0' || strlen(s)>5) return false;
+    unsigned v=0;
+    for (; *s; s++) {
+        if (!digit(*s)) return false;
+        v=v*10+(unsigned)(*s-'0');
+    }
+    if (v<1 || v>65535) return false;
+    *out=v;
+    return true;
+}
+static bool append_egress(char **a)
+{
+    unsigned k=equal(a[1],"6"), target=equal(a[2],"proxy"), proto=equal(a[3],"udp"), port=0;
+    if ((!k && !equal(a[1],"4")) || (!target && !equal(a[2],"dns")) ||
+        (!proto && !equal(a[3],"tcp")) || p.egresses==MAX_EGRESS ||
+        !address(a[4],k) || !parse_port(a[5],&port))
+        return false;
+    for (unsigned i=0;i<p.egresses;i++) {
+        const struct egress_ep *e=&p.eg[i];
+        if (e->k==k && e->target==target && e->proto==proto &&
+            e->port==port && equal(e->ip,a[4]))
+            return false;
+    }
+    p.eg[p.egresses++]=(struct egress_ep){a[4],k,target,proto,port};
     return true;
 }
 static bool parse(void)
@@ -196,6 +234,8 @@ static bool parse(void)
             if (!append_port(a[1])) return false;
         } else if (words==4 && equal(a[0],"Z")) {
             if (!append_peer(a)) return false;
+        } else if (words==6 && equal(a[0],"E")) {
+            if (!append_egress(a)) return false;
         } else return false;
         rows++;
         line=end+1;
@@ -271,6 +311,19 @@ static void local_rules(unsigned k,bool response)
             else
                 printf("  iifname \"%s\" %s saddr %s ct direction reply ct state established tcp sport %u accept\n",
                        p.wan,family(k),p.cloud[k],i?443:853);
+        }
+        for (unsigned i=0;i<p.egresses;i++) {
+            const struct egress_ep *e=&p.eg[i];
+            if (e->k!=k) continue;
+            if (e->target && !(p.proxy && p.live[WORK])) continue;
+            const char *l4=e->proto?"udp":"tcp";
+            unsigned uid=e->target?51951u:51952u;
+            if (response)
+                printf("  oifname \"%s\" %s daddr %s meta skuid %u ct direction original %s dport %u accept\n",
+                       p.wan,family(k),e->ip,uid,l4,e->port);
+            else
+                printf("  iifname \"%s\" %s saddr %s ct direction reply ct state established %s sport %u accept\n",
+                       p.wan,family(k),e->ip,l4,e->port);
         }
     }
 }
@@ -410,6 +463,8 @@ static void emit(void)
     puts(" chain egress {\n  type filter hook output priority -15; policy drop;"
          "\n  oifname \"lo\" meta skuid != 51951 meta skuid != 51952 accept"
          "\n  oifname \"lo\" ct direction reply ct state established accept"
+         "\n  oifname \"lo\" ip daddr 127.0.0.1 meta skuid 51952 meta l4proto { tcp, udp } th dport 7874 ct direction original accept"
+         "\n  oifname \"lo\" ip6 daddr ::1 meta skuid 51952 meta l4proto { tcp, udp } th dport 7874 ct direction original accept"
          "\n  ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept"
          "\n  icmpv6 type { packet-too-big, destination-unreachable, time-exceeded, parameter-problem } accept"
          "\n  icmp type { destination-unreachable, time-exceeded, parameter-problem } accept"
@@ -425,7 +480,21 @@ static void emit(void)
     underlay(true);
     for (unsigned k=0;k<2;k++) local_rules(k,true);
     puts("  counter name outblock drop\n }\n}");
-    puts("table bridge ax6_guard_l2 {\n counter peers {}\n chain path {\n  type filter hook forward priority -15; policy accept;");
+    puts("table bridge ax6_guard_l2 {\n counter peers {}");
+    if (p.live[IOT] || p.live[GUEST]) {
+        printf(" set l2_isolated { type ether_addr; elements = { ");
+        bool first=true;
+        for (unsigned i=0;i<p.devices;i++) {
+            const struct device *d=&p.dev[i];
+            if (!d->active || (d->role!=IOT && d->role!=GUEST)) continue;
+            printf("%s%s",first?"":", ",d->mac);
+            first=false;
+        }
+        puts(" }; }");
+    }
+    puts(" chain path {\n  type filter hook forward priority -15; policy accept;");
+    if (p.live[IOT] || p.live[GUEST])
+        puts("  ether saddr @l2_isolated counter name peers drop\n  ether daddr @l2_isolated counter name peers drop");
     for (unsigned i=0;i<p.ports;i++)
         printf("  iifname \"%s\" counter name peers drop\n  oifname \"%s\" counter name peers drop\n",
                p.port[i],p.port[i]);

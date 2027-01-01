@@ -1671,6 +1671,42 @@ jobs:
             cat image-verify/squashfs-superblock.txt
             exit 1
           }
+          # R16-E: verify firewall4 ICMPv6 hardening, ROM OpenClash inventory pin, Profile P/Z & clock floor.
+          unsquashfs -cat "$rootfs" etc/config/firewall > image-verify/firewall.config
+          grep -Fq 'Drop-ICMPv6-Ping-Input' image-verify/firewall.config || {
+            echo "::error::Final rootfs firewall config missing Drop-ICMPv6-Ping-Input (006 backport)"
+            exit 1
+          }
+          grep -Fq 'Drop-ICMPv6-Ping-Forward' image-verify/firewall.config || {
+            echo "::error::Final rootfs firewall config missing Drop-ICMPv6-Ping-Forward (006 backport)"
+            exit 1
+          }
+          if grep -Fq 'echo-reply' image-verify/firewall.config; then
+            echo "::error::Final rootfs firewall config still forwards unsolicited ICMPv6 echo-reply"
+            exit 1
+          fi
+          unsquashfs -cat "$rootfs" etc/ax6-openclash-inventory.sha256 > image-verify/ax6-openclash-inventory.sha256
+          unsquashfs -cat "$rootfs" usr/lib/opkg/info/luci-app-openclash.list > image-verify/luci-app-openclash.list
+          oc_inv_cnt=$(LC_ALL=C sort image-verify/luci-app-openclash.list | wc -l | tr -d ' ')
+          oc_inv_sha=$(LC_ALL=C sort image-verify/luci-app-openclash.list | sha256sum | awk '{print $1}')
+          printf '%s %s\n' "$oc_inv_cnt" "$oc_inv_sha" > image-verify/ax6-openclash-inventory.expected
+          cmp -s image-verify/ax6-openclash-inventory.sha256 image-verify/ax6-openclash-inventory.expected || {
+            echo "::error::ROM etc/ax6-openclash-inventory.sha256 does not match luci-app-openclash.list"
+            cat image-verify/ax6-openclash-inventory.sha256 image-verify/ax6-openclash-inventory.expected
+            exit 1
+          }
+          for r16e_req in \
+            etc/ax6-profile.conf \
+            usr/sbin/ax6-profile-ctl \
+            usr/sbin/ax6-clock-guard \
+            etc/init.d/ax6-clock-guard \
+            etc/rc.d/S13ax6-clock-guard \
+            etc/hotplug.d/ntp/05-ax6-clock-floor; do
+            grep -Fq "squashfs-root/$r16e_req" image-verify/rootfs-files.txt || {
+              echo "::error::Final rootfs missing R16-E artifact: $r16e_req"
+              exit 1
+            }
+          done
 
           unsquashfs -cat "$rootfs" etc/init.d/set-irq-affinity \
             > image-verify/set-irq-affinity

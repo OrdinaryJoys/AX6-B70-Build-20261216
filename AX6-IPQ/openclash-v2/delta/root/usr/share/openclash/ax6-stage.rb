@@ -29,6 +29,7 @@ end
 def strict(text)
   stream = YAML.parse_stream(text)
   refuse('multi-doc yaml') unless stream.children.size == 1
+  to_ruby = Psych::Visitors::ToRuby.create
   pending = [[stream.children.first.root, 0]]
   count = 0
   until pending.empty?
@@ -36,10 +37,23 @@ def strict(text)
     count += 1
     refuse('yaml complexity or alias') if depth > 64 || count > 200_000 || !node || node.alias? || node.anchor
     if node.mapping?
-      keys = {}
+      raw_keys = {}
+      typed_keys = {}
+      folded_keys = {}
       node.children.each_slice(2) do |k, _|
-        refuse('duplicate or merge key') unless k.scalar? && !keys.key?(k.value) && k.value != '<<'
-        keys[k.value] = true
+        refuse('duplicate or merge key') unless k.scalar? && !raw_keys.key?(k.value) && k.value != '<<'
+        raw_keys[k.value] = true
+        # RT-RB-01: reject YAML typed duplicates (true/True, 0x10/16, ~/null, 1.0/1.00)
+        # and case-folded string duplicates (Skip-Cert-Verify vs skip-cert-verify).
+        resolved = to_ruby.accept(k)
+        typed_sig = [resolved.class, resolved]
+        refuse('typed duplicate yaml key') if typed_keys.key?(typed_sig)
+        typed_keys[typed_sig] = true
+        if resolved.is_a?(String)
+          folded = resolved.downcase.strip
+          refuse('case-folded duplicate yaml key') if folded_keys.key?(folded)
+          folded_keys[folded] = true
+        end
       end
     end
     (node.children || []).each { |v| pending << [v, depth + 1] }
@@ -49,8 +63,9 @@ def strict(text)
   doc
 end
 
-# RT-RB-03: recursively forbid skip-cert-verify / tls.insecure everywhere
-# (including proxy-providers.<name>.override.skip-cert-verify and nested maps).
+# RT-RB-03/05: recursively forbid skip-cert-verify / tls.insecure everywhere
+# (including proxy-providers.<name>.override.skip-cert-verify, nested maps,
+# and DNS server URL fragments such as #skip-cert-verify=true).
 def check_tls_safe(node)
   stack = [node]
   while (cur = stack.pop)
@@ -66,10 +81,12 @@ def check_tls_safe(node)
           end
         end
         refuse('age-secret-key forbidden') if kl == 'age-secret-key'
-        stack << v if v.is_a?(Hash) || v.is_a?(Array)
+        stack << v if v.is_a?(Hash) || v.is_a?(Array) || v.is_a?(String)
       end
     elsif cur.is_a?(Array)
-      cur.each { |el| stack << el if el.is_a?(Hash) || el.is_a?(Array) }
+      cur.each { |el| stack << el if el.is_a?(Hash) || el.is_a?(Array) || el.is_a?(String) }
+    elsif cur.is_a?(String)
+      refuse('url skip-cert-verify forbidden') if cur.downcase.include?('skip-cert-verify=true')
     end
   end
 end
@@ -98,7 +115,14 @@ end
 
 def prepare
   secure_dir('/tmp', 0, 0, 0o1777)
-  unless File.exist?(BASE)
+  if File.exist?(BASE) || File.symlink?(BASE)
+    st = File.lstat(BASE)
+    # RT-RB-05: recover cleanly if SIGKILL hit between Dir.mkdir(0700) and chown/chmod.
+    if st.directory? && st.uid == 0 && st.gid == 0 && (st.mode & 0o7777) == 0o700
+      File.chown(0, UID, BASE)
+      File.chmod(0o750, BASE)
+    end
+  else
     Dir.mkdir(BASE, 0o700)
     File.chown(0, UID, BASE)
     File.chmod(0o750, BASE)
@@ -150,7 +174,19 @@ GEO_FILES = %w[Country.mmdb GeoSite.dat GeoIP.dat ASN.mmdb].freeze
 
 def create_runtime(path)
   secure_dir('/etc/openclash', 0, 0, 0o755) if File.exist?('/etc/openclash')
-  if File.exist?(path)
+  if File.exist?(path) || File.symlink?(path)
+    st = File.lstat(path)
+    # RT-RB-05: recover from SIGKILL between Dir.mkdir(0700) and chown(UID, UID).
+    if st.directory? && st.uid == 0 && st.gid == 0 && (st.mode & 0o7777) == 0o700
+      GEO_FILES.each do |name|
+        src = '/etc/openclash/' + name
+        dst = path + '/' + name
+        next unless File.exist?(src) && !File.exist?(dst) && !File.symlink?(dst)
+        guarded_source(src)
+        File.symlink(src, dst)
+      end
+      File.chown(UID, UID, path)
+    end
     # RT-RB-02: re-verify directory ownership AND ensure no tampered symlinks
     # inside UID-owned runtime/check dirs point outside /etc/openclash/<geo>.
     secure_dir(path, UID, UID, 0o700)
@@ -163,44 +199,73 @@ def create_runtime(path)
     end
     return
   end
-  Dir.mkdir(path, 0o700)
+  tmp = path + '.ax6init'
+  if File.exist?(tmp) || File.symlink?(tmp)
+    st = File.lstat(tmp)
+    refuse("unsafe runtime staging #{tmp}") unless st.directory? && st.uid == 0 && st.gid == 0 && (st.mode & 0o7777) == 0o700
+    Dir.children(tmp).each { |e| File.unlink(tmp + '/' + e) }
+    Dir.rmdir(tmp)
+  end
+  Dir.mkdir(tmp, 0o700)
   GEO_FILES.each do |name|
     src = '/etc/openclash/' + name
     next unless File.exist?(src)
     guarded_source(src)
-    File.symlink(src, path + '/' + name)
+    File.symlink(src, tmp + '/' + name)
   end
-  File.chown(UID, UID, path)
+  File.chown(UID, UID, tmp)
+  File.rename(tmp, path)
   secure_dir(path, UID, UID, 0o700)
 end
 
 def normalize(doc, mode, controller)
-  refuse('invalid mode') unless doc.is_a?(Hash) && %w[proxy redirect].include?(mode)
+  profile_mode = ENV['AX6_PROFILE'] == 'P' ? 'P' : 'Z'
+  allowed_modes = profile_mode == 'P' ? %w[proxy redirect autonomous] : %w[proxy redirect]
+  refuse('invalid mode') unless doc.is_a?(Hash) && allowed_modes.include?(mode)
   refuse('invalid controller port') unless controller.match?(/\A[1-9][0-9]{3,4}\z/) &&
     (1024..65535).cover?(controller.to_i) && !%w[7890 7892 7874].include?(controller)
   # Re-serialization prevents duplicate/top-level aliases. Reject ambiguous
   # case variants and keys capable of introducing other inbound listeners.
   doc.each_key { |k| refuse('non-canonical top key') unless k.is_a?(String) && k == k.downcase && k.strip == k }
   check_tls_safe(doc)
-  %w[listeners tunnels tun ebpf tuic-server ntp external-controller-tls external-controller-unix
-     external-controller-pipe external-controller-cors external-controller external-ui
-     external-ui-url external-ui-name tls ss-config vmess-config shadowsocks
-     port socks-port mixed-port redir-port tproxy-port routing-mark interface-name
-     bind-address lan-allowed-ips lan-disallowed-ips
-     geox-url hosts sniffer script profile].each { |k| doc.delete(k) }
+  strip_keys = %w[listeners tunnels tun ebpf tuic-server ntp
+                  external-controller-tls external-controller-unix external-controller-pipe
+                  external-controller-cors external-controller external-doh-server
+                  external-ui external-ui-url external-ui-name tls ss-config vmess-config shadowsocks
+                  port socks-port mixed-port redir-port tproxy-port routing-mark interface-name
+                  bind-address lan-allowed-ips lan-disallowed-ips
+                  geox-url hosts sniffer script]
+  strip_keys << 'profile' unless profile_mode == 'P'
+  strip_keys.each { |k| doc.delete(k) }
+  if profile_mode == 'P' && doc.key?('profile')
+    if doc['profile'].is_a?(Hash) && [true, false].include?(doc['profile']['store-selected'])
+      doc['profile'] = { 'store-selected' => doc['profile']['store-selected'] }
+    else
+      doc.delete('profile')
+    end
+  end
   doc['allow-lan'] = true
   doc['bind-address'] = '*'
-  doc[mode == 'proxy' ? 'port' : 'redir-port'] = mode == 'proxy' ? 7890 : 7892
+  if mode == 'autonomous'
+    doc['port'] = 7890
+    doc['redir-port'] = 7892
+  else
+    doc[mode == 'proxy' ? 'port' : 'redir-port'] = mode == 'proxy' ? 7890 : 7892
+  end
   doc['external-controller'] = '127.0.0.1:' + controller
   # No remote subscription may set the local control secret. With no
-  # provisioned secret, generate a private random one for this boot.
+  # provisioned secret, generate a private random one atomically (RT-RB-05:
+  # immune to 0-byte SIGKILL lockouts).
   pw = File.executable?('/sbin/uci') ? IO.popen(['/sbin/uci', '-q', 'get', 'openclash.config.dashboard_password'], &:read).chomp : ''
   if pw.empty?
     key = BASE + '/controller'
-    unless File.exist?(key)
-      File.open(key, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |f|
-        f.write(File.binread('/dev/urandom', 32).unpack1('H*'))
-      end
+    need_gen = !File.exist?(key)
+    if !need_gen && !File.symlink?(key)
+      ks = File.lstat(key)
+      need_gen = true if ks.file? && ks.uid == 0 && ks.nlink == 1 && (ks.mode & 0o7777) == 0o600 && ks.size == 0
+    end
+    if need_gen
+      write_atomic_root(key, File.binread('/dev/urandom', 32).unpack1('H*'))
     end
     guarded_source(key)
     refuse('unsafe controller key mode') unless File.lstat(key).mode & 0o7777 == 0o600
@@ -217,7 +282,11 @@ def normalize(doc, mode, controller)
   dns.each_key { |k| refuse('non-canonical dns key') unless k.is_a?(String) && k == k.downcase && k.strip == k }
   dns['enable'] = true
   dns['listen'] = '127.0.0.1:7874'
-  dns['enhanced-mode'] = 'redir-host'
+  if profile_mode == 'P' && dns['enhanced-mode'] == 'fake-ip'
+    dns['enhanced-mode'] = 'fake-ip'
+  else
+    dns['enhanced-mode'] = 'redir-host'
+  end
   %w[rule-providers proxy-providers].each do |group|
     next if doc[group].nil?
     refuse("invalid #{group}") unless doc[group].is_a?(Hash)

@@ -36,7 +36,7 @@
   ],
   "root/etc/init.d/openclash": [
     "cd08b5f7fcdbf599b7d815e3895cc78627a7461e5611a3f9817984f88d829219",
-    "bdb2d5a28a840354c4079558e5d1267c49e9d98936a65fea0d5ccf95040a072b",
+    "fd597a6b237636f845236d58a73204dba5af9bf54987977df1441a7711e00ae4",
     493
   ],
   "root/usr/share/openclash/YAML.rb": [
@@ -46,7 +46,7 @@
   ],
   "root/usr/share/openclash/ax6-stage.rb": [
     null,
-    "c9783558cff37a505d58458c7f09dcb12ee39d9195669ee815a85ebd72863d2a",
+    "0d8cef6d93278036595e48e34dbdf1f617ea4d72c583d2a1bcf325747bf912a9",
     493
   ],
   "root/usr/share/openclash/openclash.sh": [
