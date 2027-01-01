@@ -1659,6 +1659,18 @@ jobs:
             echo "::error::Final rootfs still ships the disabled FullCone module"
             exit 1
           fi
+          # R16-A5: Ruby bigdecimal C sources/objects (465 KiB) must not leak into rootfs.
+          if grep -Fq 'bigdecimal-4.0.1/ext' image-verify/rootfs-files.txt; then
+            echo "::error::Final rootfs still ships leaked ruby bigdecimal-4.0.1/ext build artifacts"
+            exit 1
+          fi
+          # R16-D: ordered256 rolls stock SquashFS back to 256 KiB (262144 B) blocks.
+          unsquashfs -s "$rootfs" > image-verify/squashfs-superblock.txt
+          grep -Eq '^Block size 262144$' image-verify/squashfs-superblock.txt || {
+            echo "::error::Final rootfs SquashFS block size is not 256 KiB (ordered256)"
+            cat image-verify/squashfs-superblock.txt
+            exit 1
+          }
 
           unsquashfs -cat "$rootfs" etc/init.d/set-irq-affinity \
             > image-verify/set-irq-affinity
@@ -1878,6 +1890,26 @@ jobs:
             > image-verify/clash_meta
           printf '%s  %s\n' "$OPENCLASH_CORE_SHA256" image-verify/clash_meta |
             sha256sum -c -
+          # R16-A: verify pruned zero-hardware/unused packages are absent and active/UI dependencies remain installed.
+          for pruned_pkg in e2fsprogs f2fsck mkf2fs losetup kmod-fs-ext4 kmod-fs-f2fs \
+            kmod-phy-aquantia kmod-ath11k-pci kmod-qrtr-mhi kmod-mhi-bus \
+            kmod-qca-nss-crypto kmod-cryptodev kmod-crypto-kpp kmod-mii \
+            libupnpp libnpupnp libupnp miniupnpc rsync liblua5.3-5.3 \
+            openvpn-openssl luci-app-openvpn-server openvpn-easy-rsa \
+            msd_lite luci-app-msd_lite socat luci-app-autoreboot; do
+            if grep -Fxq "Package: $pruned_pkg" image-verify/opkg-status; then
+              echo "::error::Final rootfs still contains R16-A pruned package: $pruned_pkg"
+              exit 1
+            fi
+          done
+          for kept_pkg in ddns-go luci-app-ddns-go zerotier libminiupnpc \
+            luci-app-openclash luci-compat luci-lua-runtime \
+            kmod-bonding kmod-vxlan kmod-qca-nss-drv-gre; do
+            grep -Fxq "Package: $kept_pkg" image-verify/opkg-status || {
+              echo "::error::Final rootfs is missing preserved required package: $kept_pkg"
+              exit 1
+            }
+          done
           readelf -h image-verify/clash_meta 2>/dev/null | grep -Eq '^  Machine:[[:space:]]+AArch64$' || {
             echo "::error::Final rootfs OpenClash core is not AArch64"
             exit 1

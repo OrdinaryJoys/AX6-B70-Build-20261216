@@ -15,9 +15,9 @@ import candidate as r5
 import check as host
 from candidate import checked, direct, identity, inventory, require
 
-SOURCE = '628f6267cacf210de433acecced8c22621c283a5'
-LOCK = '9b53932e780d61d3fb8bf7088095008eda198eeaa25c15998a70a2ebbc370ad8'
-MANIFEST = 'c9813744f5945ead976d8d2565f68a3306994227e7173a7b0042990bcb3c6bcc'
+SOURCE = '8996435b7a9d07c08b95f2e7d86a6e3911a6b68c'
+LOCK = '0865bb1227d0dc6bf37188e8a682dc71bc10254f677d2326bfc19cefdadac91e'
+MANIFEST = '0accda073b317ba15cfc9a8620909287d79f1545d51f0d1adb3c90b87d5d2cea'
 ECM = 'qca-nss-ecm'
 PATCH = '032-ecm-ax6-guard-boot-fence-and-observed-retire.patch'
 ECM_TREE = '588233e966443a4023c289b37acbe150698e7e18686a65f4daead9c0872c0965'

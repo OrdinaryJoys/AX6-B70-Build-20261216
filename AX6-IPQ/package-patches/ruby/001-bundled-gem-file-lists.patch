@@ -1,6 +1,6 @@
 --- a/feeds/packages/lang/ruby/Makefile
 +++ b/feeds/packages/lang/ruby/Makefile
-@@ -296,18 +296,13 @@
+@@ -296,18 +296,14 @@
  endef
  
  define Package/ruby-bigdecimal/files
@@ -21,10 +21,11 @@
 -/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/bigdecimal-*/exts.mk
 +/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/bigdecimal-4.0.1/sample/*
 +/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/bigdecimal-4.0.1/exts.mk
++/usr/lib/ruby/gems/$(PKG_ABI_VERSION)/gems/bigdecimal-4.0.1/ext
  endef
  
  define Package/ruby-bundler/files
-@@ -804,14 +799,12 @@
+@@ -804,14 +800,12 @@
  endef
  
  define Package/ruby-pstore/files
@@ -43,7 +44,7 @@
  endef
  
  define Package/ruby-psych/files
-@@ -1171,7 +1164,24 @@
+@@ -1171,7 +1165,24 @@
  
  # 1: short name
  # 2: install dir

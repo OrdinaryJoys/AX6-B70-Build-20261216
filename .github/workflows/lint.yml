@@ -244,6 +244,7 @@ jobs:
           python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tools/trust/test_trust_policy.py
           python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tools/guard/test_policy.py
           python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-r15-remediation.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-r16-wave1-slimming.py
           python3 -B tools/bn06/test_bn06.py
           bash AX6-IPQ/tests/test-ax6-perf-fixture.sh
           bash AX6-IPQ/tests/test-ax6-perf-tool-hardening.sh
@@ -590,9 +591,9 @@ jobs:
           }
           stock = parse('AX6-IPQ/.config-stock')
           expand = parse('AX6-IPQ/.config-expand')
-          # Only the stock ARM64 BCJ profile uses 512 KiB blocks.
+          # Both stock (ordered256) and expand use 256 KiB SquashFS blocks (R16-D).
           block = 'CONFIG_TARGET_SQUASHFS_BLOCK_SIZE'
-          for profile, config, size in [('stock', stock, '512'), ('expand', expand, '256')]:
+          for profile, config, size in [('stock', stock, '256'), ('expand', expand, '256')]:
               with open('AX6-IPQ/.config-' + profile) as stream:
                   entries = [s.strip() for s in stream if s.strip().startswith((block + '=', '# ' + block + ' '))]
               if entries != [block + '=' + size] or config.get(block) != size:
@@ -1059,6 +1060,33 @@ jobs:
             kmod-wireguard
             wireguard-tools
             luci-proto-wireguard
+            e2fsprogs
+            f2fsck
+            mkf2fs
+            losetup
+            kmod-fs-ext4
+            kmod-fs-f2fs
+            kmod-phy-aquantia
+            kmod-ath11k-pci
+            kmod-mhi-bus
+            kmod-qrtr-mhi
+            kmod-qca-nss-crypto
+            kmod-cryptodev
+            kmod-crypto-kpp
+            kmod-mii
+            libupnpp
+            libnpupnp
+            libupnp
+            miniupnpc
+            rsync
+            liblua5.3
+            openvpn-openssl
+            luci-app-openvpn-server
+            openvpn-easy-rsa
+            msd_lite
+            luci-app-msd_lite
+            socat
+            luci-app-autoreboot
           )
           for cfg in AX6-IPQ/.config-stock AX6-IPQ/.config-expand AX6-IPQ/nss-extra.config; do
             for pkg in "${unwanted[@]}"; do

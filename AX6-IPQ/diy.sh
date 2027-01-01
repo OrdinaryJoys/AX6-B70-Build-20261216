@@ -460,11 +460,11 @@ fi
 ruby_make=feeds/packages/lang/ruby/Makefile
 ruby_fix="$SCRIPT_DIR/package-patches/ruby/001-bundled-gem-file-lists.patch"
 test -f "$ruby_make" && test ! -L "$ruby_make" || exit 1
-printf '%s  %s\n' 1b203e874045e9ab10e7c4f34d3c5c2e7d59e8cab2c29234d4dd81bf8def2dc9 "$ruby_fix" | sha256sum -c -
+printf '%s  %s\n' 3cd3370adac59eff364f76e853d815b792f8bd44e39d64d1a9ce9175f150ea3b "$ruby_fix" | sha256sum -c -
 printf '%s  %s\n' 413d28c7ef3dae1c042ba71dfa694782540c98070f27b6111ab80b8a40cb1597 "$ruby_make" | sha256sum -c -
 patch -f -F0 -p1 < "$ruby_fix"
 chmod 0644 "$ruby_make"
-printf '%s  %s\n' b6eaa0c636a083b6a6d25aef86960586023c4c00913639ad3fccd8e57ac757f6 "$ruby_make" | sha256sum -c -
+printf '%s  %s\n' 326e1c2b8046dcc2d16e4b2e9f41a23002ddb9a4f7dc716a4ec32e482f19ebb1 "$ruby_make" | sha256sum -c -
 
 # GLib 2.88.1 must not start a fallback Git fetch during Meson configure.
 glib_make=feeds/packages/libs/glib2/Makefile
@@ -493,7 +493,7 @@ printf '%s  %s\n' 9267d1f097b6eb902b1829ef53783d34be8156199e002f4e281a4e565c9fca
 
 # Stage after all pinned upstream and local OpenClash transformations.
 # Fail if any reviewed preimage changed. Never silently switch an upstream core.
-python3 -IB "$SCRIPT_DIR/scripts/prepare-rootfs-layout.py" arm64512
+python3 -IB "$SCRIPT_DIR/scripts/prepare-rootfs-layout.py" ordered256
 python3 -IB "$SCRIPT_DIR/scripts/prepare-shell-privacy.py" apply .
 python3 -IB "$REPO_ROOT/.github/scripts/verify-ax6-guard-v2.py" pre .
 python3 -IB "$REPO_ROOT/tools/guard-net/stage.py"

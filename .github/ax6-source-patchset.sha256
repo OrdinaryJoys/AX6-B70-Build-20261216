@@ -478,7 +478,7 @@ feb92e1ae70a4ed6b231f9a7cd754ee307cda5f9c656e2269103412fee7ffc25  target/linux/q
 5e7265bdc8e5acf0b944d843cce5ca31f80cfd744a3731f86c3f11eb1bac031a  target/linux/qualcommax/dts/ipq8071-ax6.dts
 5cfc812f894325173f64f7991fbf21cdb99e7479ca3a04c80df983e655452418  target/linux/qualcommax/files/net/core/skbuff_recycle.c
 e841d5cdb16de2a3fae4273ec3ee71f4560d6ecabe1d593d4575f26855b9c0b2  target/linux/qualcommax/files/net/core/skbuff_recycle.h
-a891afc469ce64c8e75f98a2b17b4c30b2aed03ffc60bc05458f2bb507158f4c  target/linux/qualcommax/image/ipq807x.mk
+dd672be32f1f0bd3b1d4661d70b5d7885964afd85020da1dc61dcffbb39030a0  target/linux/qualcommax/image/ipq807x.mk
 f2bdc5badd39ec3385aa58ebf6afd6e21519e28f79e4e06b06768f5e75c62de3  target/linux/qualcommax/ipq807x/base-files/etc/init.d/bootcount
 240b81b9da27a6ba1a02df195f045616265b625df557043d8eeb0a01d0c79183  target/linux/qualcommax/ipq807x/base-files/lib/upgrade/platform.sh
 3a172f18744b94bb479040a1c5600d775775ca86bcea4550bfe5d1defc640789  target/linux/qualcommax/patches-6.18/0600-1-qca-nss-ecm-support-CORE.patch
