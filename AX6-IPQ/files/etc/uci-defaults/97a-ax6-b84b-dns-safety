@@ -1,0 +1,45 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# P0-1: Prevent total DNS blackout on keep-config sysupgrade from live B84b
+# (Mode P: dnsmasq pinned exclusively to 127.0.0.1#7874 with noresolv=1) when
+# booting into default Profile Z where OpenClash requires explicit Profile P
+# opt-in or dual-signed Profile Z provisioning.
+
+PROFILE_CONF="${AX6_PROFILE_CONF:-/etc/ax6-profile.conf}"
+cur_profile="Z"
+if [ -f "$PROFILE_CONF" ] && [ ! -L "$PROFILE_CONF" ]; then
+	_p=$(awk -F= '/^AX6_PROFILE=[PZ]$/ {v=$2} END {print v}' "$PROFILE_CONF" 2>/dev/null || true)
+	[ "$_p" = "P" ] && cur_profile="P"
+fi
+
+# Only intervene when Profile Z is active (or when OpenClash is disabled) AND
+# dnsmasq is stranded pointing solely at OpenClash's local port 127.0.0.1#7874.
+oc_en="$(uci -q get openclash.config.enable 2>/dev/null || echo 0)"
+if [ "$cur_profile" = "P" ] && [ "$oc_en" = "1" ]; then
+	exit 0
+fi
+
+servers="$(uci -q get dhcp.@dnsmasq[0].server 2>/dev/null || true)"
+noresolv="$(uci -q get dhcp.@dnsmasq[0].noresolv 2>/dev/null || echo 0)"
+[ -n "$servers" ] || exit 0
+
+only_oc_dns=1
+for s in $servers; do
+	case "$s" in
+		127.0.0.1#7874|::1#7874|localhost#7874) ;;
+		*) only_oc_dns=0; break ;;
+	esac
+done
+
+if [ "$only_oc_dns" = "1" ] && [ "$noresolv" = "1" ]; then
+	uci -q delete dhcp.@dnsmasq[0].server
+	uci -q add_list dhcp.@dnsmasq[0].server='223.5.5.5'
+	uci -q add_list dhcp.@dnsmasq[0].server='119.29.29.29'
+	uci -q add_list dhcp.@dnsmasq[0].server='114.114.114.114'
+	uci -q set dhcp.@dnsmasq[0].noresolv='0'
+	uci -q commit dhcp
+	logger -t ax6-dns-safety -p user.warning \
+		"Restored fallback upstream DNS (was stranded on 127.0.0.1#7874 under Profile=${cur_profile}); run 'ax6-profile-ctl set P' to enable Home Autonomous Mode" 2>/dev/null || true
+fi
+
+exit 0

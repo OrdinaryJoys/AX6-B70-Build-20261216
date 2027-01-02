@@ -1,0 +1,26 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# P1-5: Migrate legacy keep-config /etc/openclash/custom/openclash_custom_overwrite.rb
+# so older B84b copies without strict #skip-cert-verify=true stripping do not fail
+# ax6-stage.rb strict TLS verification after sysupgrade.
+
+ROM_OV="${AX6_ROM_OVERWRITE:-/rom/etc/openclash/custom/openclash_custom_overwrite.rb}"
+CUR_OV="${AX6_CUR_OVERWRITE:-/etc/openclash/custom/openclash_custom_overwrite.rb}"
+
+[ -f "$ROM_OV" ] && [ ! -L "$ROM_OV" ] || exit 0
+[ -f "$CUR_OV" ] && [ ! -L "$CUR_OV" ] || exit 0
+
+# Already migrated to hotfix strip_scv version -> keep untouched.
+if grep -Fq 'strip_scv' "$CUR_OV" 2>/dev/null; then
+	exit 0
+fi
+
+# Only auto-migrate known AX6 stock overwrite scripts (containing V25/V27-V29 marker)
+# so custom user-authored Ruby overwrite scripts are never silently clobbered.
+if grep -Fq 'V25' "$CUR_OV" 2>/dev/null && grep -Fq 'strip_scv' "$ROM_OV" 2>/dev/null; then
+	cp -f "$CUR_OV" "${CUR_OV}.pre-hotfix.bak" 2>/dev/null || true
+	cp -f "$ROM_OV" "$CUR_OV" && chmod 0644 "$CUR_OV"
+	logger -t ax6-oc-migrate "Migrated stock openclash_custom_overwrite.rb to strip_scv TLS sanitizer" 2>/dev/null || true
+fi
+
+exit 0

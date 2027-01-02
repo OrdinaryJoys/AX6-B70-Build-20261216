@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# P1-2 / P1-7: Runs AFTER etc/uci-defaults/luci-openclash ('z' > 'l') so
+# luci-openclash cannot leave firewall.openclash enabled while openclash=0
+# or leave secret-bearing openclash config world-readable in /etc or backup/.
+
+if [ "$(uci -q get openclash.config.enable 2>/dev/null || echo 0)" = "0" ]; then
+	if uci -q get firewall.openclash >/dev/null 2>&1; then
+		uci -q delete firewall.openclash
+		uci -q commit firewall
+	fi
+fi
+
+for secret_f in /etc/config/openclash /usr/share/openclash/backup/openclash; do
+	if [ -f "$secret_f" ] && [ ! -L "$secret_f" ]; then
+		chmod 0600 "$secret_f" 2>/dev/null || true
+	fi
+done
+
+exit 0

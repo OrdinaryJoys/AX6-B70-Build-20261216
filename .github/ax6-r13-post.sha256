@@ -28,7 +28,7 @@ ed21923e8c8fd38eb780bab5fcb6b1b2ab03da908a2dc7eed49d31a65eea7a27  feeds/packages
 0561a248432bfd02f8a120dcc676fbba5c082794fd38b46aaaee77792d53da0f  package/base-files/files/etc/rc.common
 cd2f7ae9d7c0cc5f5ec8cbc1797dd3f0914651e2882e9949645727c594d4bf05  package/base-files/files/etc/rc.local
 e2a377864db349cafa06b032d2dd5315ca2e81900532dc323d2fe0a34a2068c7  package/base-files/files/etc/uci-defaults/99-ax6-led-schedule
-ca682ebf740976a1dd4062e66eb85676d0b96bb07d613fbc9c1154d96efe93f6  package/base-files/files/etc/uci-defaults/999_ax6-w0-defaults
+7c4dba8fce3f2bac5b97dbd37be65636b636b694801e9dae7af4f416f1af7934  package/base-files/files/etc/uci-defaults/999_ax6-w0-defaults
 5e17f9becabaf2543d3b6e92b10aa3f6004b8e48ab366e50df6aafa8f9db41e7  package/base-files/files/lib/upgrade/nand.sh
 b86f859808eec1293b23eee9b80b70782c1556567c40255bce9cad720c2fda7d  package/base-files/files/usr/sbin/ax6-led-schedule
 b8caa7907f2fea11acfafb216968af014f06a5a98dc6e2f1c2bfdf45b9e5b74a  package/base-files/files/usr/share/doc/ax6-led-schedule/README
@@ -157,7 +157,7 @@ e924566e22f5c411110bb34b663ffaa67332c072cf18e8536567cf7212caa8e4  package/libs/o
 b0d00a92ea689c2a240320a7766f8c8df62a18edb3c74e7bbbfe4e2bc7d6b6d6  package/libs/ustream-ssl/Makefile
 25cbd4a4add532a70e8dda13cd7b28bb331663614dd752f5aacf3c5d421d0c39  package/libs/ustream-ssl/patches/001-ustream-ssl-stop-connect-attempts-after-the-stream-w.patch
 50b4beda1d15307a7efeb99d328c02ed26487f0e8b2941637b72ebfcc0599536  package/libs/ustream-ssl/patches/002-ustream-ssl-do-not-send-pending-data-to-a-peer-rejec.patch
-40a26419062b6714d8be7a5d75f2ddfaa838596adc59601b1dcef47a6f26c7bd  package/network/config/firewall4/Makefile
+fe837aedae57fb605b0d93812803a3738e29dd1250a77568e79e8a1d8dfea4fa  package/network/config/firewall4/Makefile
 e408f4c771fc47395052af7bab163429402e903dfc8c1e2389fba38ad4633031  package/network/config/firewall4/patches/001-firewall4-add-support-for-fullcone-nat.patch
 ae4c2be898a56724fd75691d493cf993fb0097f10916bf0fc2bdf53be9e481c9  package/network/config/firewall4/patches/002-fw4-keep-active-rules-on-render-failure.patch
 a08791417f3535515642f4ed2b0864fbbdbdd650e0e16fa25a239a38e287fde2  package/network/config/firewall4/patches/003-fw4-publish-state-after-commit.patch
@@ -346,7 +346,7 @@ d723458c76a5d2460b48a6609c30ae4c5ef892d97bd0a9c09f47440cd41519e9  package/qca-ns
 52346dd0808f09c254710db8cc7772dd96440428d627bd2c15a3fb62fbcaac4b  package/qca-nss/qca-nss-ecm/patches/029-denied-ports-publish-bounded-rcu-snapshots.patch
 53ee55a79f14ca102b6febd6674bd730183bab6882d0d7788e56c02e27338d3f  package/qca-nss/qca-nss-ecm/patches/030-ecm-ported-udp-require-seen-reply-and-nat66-early-reject.patch
 b3081399dd0130aa4eb89ad41ac5f513086af410508c0311efdae6ece6cf7f19  package/qca-nss/qca-nss-ecm/patches/031-ecm-nss-stats-sync-period-3s.patch
-898334884b6d346042264aafd50faefb47d67609c339000a2c99b17f121e6cdc  package/qca-nss/qca-nss-ecm/patches/032-ecm-ax6-guard-boot-fence-and-observed-retire.patch
+856dd10e0b9f8a84d8daab670a0e02d73989af467627b24e2c8ab17069e8e350  package/qca-nss/qca-nss-ecm/patches/032-ecm-ax6-guard-boot-fence-and-observed-retire.patch
 449132502ad5a8793dc91563903338f2df45eb5fead4064a1f4ddc6299c1d5c2  package/qca-nss/qca-nss-ecm/tests/test-disable-offloads.sh
 f84b19053a764d020bf2be0c3a73d4ab5d8c4572351634181aec808d23016008  package/qca-nss/qca-ssdk/Makefile
 ddb52cdf907a45761b7c3e394db4c29eeae5d268f3e00ed86e3eabf6fd641055  package/qca-nss/qca-ssdk/patches/009-feature-nss-dp-netdev-mac-sync.patch

@@ -1,14 +1,16 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RT-GE-01: Monotonic wall-clock floor guard preventing unauthenticated
-# BusyBox ntpd (UDP/123) rollback below CORE_BUILD_EPOCH (1791776654) or
-# crazy future spoofing above 2100-01-01 (4102444800).
-# Strict POSIX sh (zero bashisms, zero Python dependency).
+# RT-GE-01 + P0-6 + P1-6 + P2-1: Monotonic wall-clock floor guard preventing
+# unauthenticated BusyBox ntpd (UDP/123) rollback below CORE_BUILD_EPOCH
+# (1791776654) AND Year-2099 forward spoofing via bounded MAX_FORWARD_STEP.
+# Strict POSIX sh + BusyBox flock -n compatible (zero util-linux -w, zero bashisms).
 set -eu
+umask 077
 
 CORE_BUILD_EPOCH=1791776654
 MAX_SANE_EPOCH=4102444800
 MAX_BACKWARD_STEP=300
+MAX_FORWARD_STEP=86400
 FLOOR_FILE="${AX6_CLOCK_FLOOR_FILE:-/tmp/ax6-clock-floor}"
 LOCK_FILE="${AX6_CLOCK_LOCK_FILE:-/tmp/ax6-clock-floor.lock}"
 
@@ -50,14 +52,15 @@ apply_clock_clamp() {
 write_floor() {
     _wf_epoch="$1"
     _wf_up="$2"
-    if [ -L "$FLOOR_FILE" ]; then
-        rm -f "$FLOOR_FILE"
+    _wf_prov="$3"
+    if [ -L "$FLOOR_FILE" ] || [ -d "$FLOOR_FILE" ]; then
+        rm -rf "$FLOOR_FILE"
     fi
     _wf_dir=$(dirname "$FLOOR_FILE")
     [ -d "$_wf_dir" ] && [ ! -L "$_wf_dir" ] || return 1
     _wf_tmp="${FLOOR_FILE}.tmp.$$"
     rm -f "$_wf_tmp"
-    printf '%s %s\n' "$_wf_epoch" "$_wf_up" > "$_wf_tmp"
+    printf '%s %s %s\n' "$_wf_epoch" "$_wf_up" "$_wf_prov" > "$_wf_tmp"
     chmod 0600 "$_wf_tmp"
     mv "$_wf_tmp" "$FLOOR_FILE"
 }
@@ -66,6 +69,7 @@ enforce_floor() {
     _ef_reason="${1:-check}"
     _ef_saved_epoch=""
     _ef_saved_up=""
+    _ef_saved_prov=""
     _ef_extra=""
 
     _ef_now=$(read_now_epoch)
@@ -75,14 +79,17 @@ enforce_floor() {
 
     _ef_min="$CORE_BUILD_EPOCH"
     _ef_proj="$CORE_BUILD_EPOCH"
+    _ef_has_floor=0
+    _ef_has_ntp_lock=0
 
     if [ -f "$FLOOR_FILE" ] && [ ! -L "$FLOOR_FILE" ]; then
-        if read -r _ef_saved_epoch _ef_saved_up _ef_extra < "$FLOOR_FILE" 2>/dev/null; then
+        if read -r _ef_saved_epoch _ef_saved_up _ef_saved_prov _ef_extra < "$FLOOR_FILE" 2>/dev/null; then
             if [ -z "$_ef_extra" ]; then
                 case "$_ef_saved_epoch:$_ef_saved_up" in
                     :*|*:|*[!0-9:]*) _ef_saved_epoch=""; _ef_saved_up="" ;;
                     *)
                         if [ "$_ef_saved_epoch" -ge "$CORE_BUILD_EPOCH" ] && [ "$_ef_saved_epoch" -le "$MAX_SANE_EPOCH" ]; then
+                            _ef_has_floor=1
                             if [ "$_ef_up" -ge "$_ef_saved_up" ]; then
                                 _ef_delta=$((_ef_up - _ef_saved_up))
                                 _ef_proj=$((_ef_saved_epoch + _ef_delta))
@@ -91,6 +98,9 @@ enforce_floor() {
                             fi
                             if [ "$_ef_proj" -gt "$MAX_SANE_EPOCH" ]; then
                                 _ef_proj="$MAX_SANE_EPOCH"
+                            fi
+                            if [ "$_ef_saved_prov" = "ntp" ] || [ -z "$_ef_saved_prov" ]; then
+                                _ef_has_ntp_lock=1
                             fi
                             if [ "$((_ef_proj - MAX_BACKWARD_STEP))" -gt "$_ef_min" ]; then
                                 _ef_min=$((_ef_proj - MAX_BACKWARD_STEP))
@@ -102,36 +112,91 @@ enforce_floor() {
         fi
     fi
 
-    if [ "$_ef_now" -lt "$_ef_min" ]; then
+    # 1. Hard lower bound: NEVER allow clock below CORE_BUILD_EPOCH.
+    if [ "$_ef_now" -lt "$CORE_BUILD_EPOCH" ]; then
+        _ef_clamp="$_ef_proj"
+        [ "$_ef_clamp" -lt "$CORE_BUILD_EPOCH" ] && _ef_clamp="$CORE_BUILD_EPOCH"
+        log_msg "reason=${_ef_reason} rollback below build epoch blocked: wall=${_ef_now} < build=${CORE_BUILD_EPOCH}; clamping to ${_ef_clamp}"
+        apply_clock_clamp "$_ef_clamp"
+        write_floor "$_ef_clamp" "$_ef_up" "$([ "$_ef_has_ntp_lock" = 1 ] && echo ntp || echo boot)"
+        printf 'CLAMPED_ROLLBACK %s -> %s\n' "$_ef_now" "$_ef_clamp"
+        return 0
+    fi
+
+    # 2. Hard upper bound: NEVER allow clock above MAX_SANE_EPOCH (2100-01-01).
+    if [ "$_ef_now" -gt "$MAX_SANE_EPOCH" ]; then
+        _ef_clamp="$_ef_proj"
+        log_msg "reason=${_ef_reason} future spoof blocked: wall=${_ef_now} > max=${MAX_SANE_EPOCH}; clamping to ${_ef_clamp}"
+        apply_clock_clamp "$_ef_clamp"
+        write_floor "$_ef_clamp" "$_ef_up" "$([ "$_ef_has_ntp_lock" = 1 ] && echo ntp || echo boot)"
+        printf 'CLAMPED_FUTURE %s -> %s\n' "$_ef_now" "$_ef_clamp"
+        return 0
+    fi
+
+    # 3. P1-6: Once an NTP floor is locked, reject forged >MAX_FORWARD_STEP (24h)
+    # forward jumps (prevents single forged UDP/123 packet from latching Year 2099!).
+    if [ "$_ef_has_ntp_lock" = "1" ] && [ "$_ef_reason" = "ntp" ]; then
+        _ef_max_fwd=$((_ef_proj + MAX_FORWARD_STEP))
+        if [ "$_ef_now" -gt "$_ef_max_fwd" ]; then
+            _ef_clamp="$_ef_proj"
+            log_msg "reason=${_ef_reason} forward jump spoof blocked: wall=${_ef_now} > max_fwd=${_ef_max_fwd}; clamping to ${_ef_clamp}"
+            apply_clock_clamp "$_ef_clamp"
+            write_floor "$_ef_clamp" "$_ef_up" "ntp"
+            printf 'CLAMPED_FORWARD_SPOOF %s -> %s\n' "$_ef_now" "$_ef_clamp"
+            return 0
+        fi
+    fi
+
+    # 4. Monotonic rollback guard (>300s backward below established floor).
+    # Note: if previous floor came from unverified boot sysfixtime (future /etc
+    # mtime mishap) and first real NTP sync pulls downward into valid range
+    # (>= CORE_BUILD_EPOCH), allow the one-time correction if <= 14 days delta,
+    # otherwise enforce strict monotonic rollback floor.
+    if [ "$_ef_has_floor" = "1" ] && [ "$_ef_now" -lt "$_ef_min" ]; then
+        if [ "$_ef_has_ntp_lock" = "0" ] && [ "$_ef_reason" = "ntp" ] && [ "$((_ef_proj - _ef_now))" -le 1209600 ]; then
+            log_msg "reason=${_ef_reason} accepted first NTP downward correction from boot sysfixtime: ${_ef_proj} -> ${_ef_now}"
+            write_floor "$_ef_now" "$_ef_up" "ntp"
+            printf 'OK %s\n' "$_ef_now"
+            return 0
+        fi
         _ef_clamp="$_ef_min"
         if [ "$_ef_proj" -gt "$_ef_clamp" ]; then
             _ef_clamp="$_ef_proj"
         fi
         log_msg "reason=${_ef_reason} rollback blocked: wall=${_ef_now} < floor=${_ef_min}; clamping to ${_ef_clamp}"
         apply_clock_clamp "$_ef_clamp"
-        write_floor "$_ef_clamp" "$_ef_up"
+        write_floor "$_ef_clamp" "$_ef_up" "$([ "$_ef_has_ntp_lock" = 1 ] && echo ntp || echo boot)"
         printf 'CLAMPED_ROLLBACK %s -> %s\n' "$_ef_now" "$_ef_clamp"
         return 0
     fi
 
-    if [ "$_ef_now" -gt "$MAX_SANE_EPOCH" ]; then
-        _ef_clamp="$_ef_proj"
-        log_msg "reason=${_ef_reason} future spoof blocked: wall=${_ef_now} > max=${MAX_SANE_EPOCH}; clamping to ${_ef_clamp}"
-        apply_clock_clamp "$_ef_clamp"
-        write_floor "$_ef_clamp" "$_ef_up"
-        printf 'CLAMPED_FUTURE %s -> %s\n' "$_ef_now" "$_ef_clamp"
-        return 0
+    _ef_new_prov="boot"
+    if [ "$_ef_reason" = "ntp" ] || [ "$_ef_has_ntp_lock" = "1" ]; then
+        _ef_new_prov="ntp"
     fi
-
-    write_floor "$_ef_now" "$_ef_up"
+    write_floor "$_ef_now" "$_ef_up" "$_ef_new_prov"
     printf 'OK %s\n' "$_ef_now"
 }
 
 run_locked() {
     _rl_reason="${1:-check}"
     if command -v flock >/dev/null 2>&1; then
+        if [ -L "$LOCK_FILE" ] || [ -d "$LOCK_FILE" ]; then
+            log_msg "refusing unsafe lock path ${LOCK_FILE}"
+            return 1
+        fi
         exec 9>>"$LOCK_FILE"
-        flock -w 5 9 || return 1
+        # P0-6: BusyBox flock only supports [-sxun] (NO -w timeout flag!).
+        # Use a bounded non-blocking flock -n retry loop.
+        _rl_tries=0
+        while ! flock -n 9; do
+            _rl_tries=$((_rl_tries + 1))
+            if [ "$_rl_tries" -ge 5 ]; then
+                log_msg "lock busy on ${LOCK_FILE}"
+                return 1
+            fi
+            sleep 1
+        done
         enforce_floor "$_rl_reason"
         flock -u 9 2>/dev/null || true
     else
@@ -139,8 +204,9 @@ run_locked() {
     fi
 }
 
-case "${1:-check}" in
-    boot|ntp|check) run_locked "$1" ;;
+_cmd="${1:-check}"
+case "$_cmd" in
+    boot|ntp|check) run_locked "$_cmd" ;;
     *)
         printf 'usage: ax6-clock-guard <boot|ntp|check>\n' >&2
         exit 64

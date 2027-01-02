@@ -7,7 +7,7 @@ start_service() {
     record=$(/bin/ubus -t 2 call service list '{"name":"openclash"}') || return 1
     tag=$(printf '%s' "$record" | jsonfilter -e '@.openclash.instances.openclash.env.AX6_CORE_TX') || return 1
     mode=$(printf '%s' "$record" | jsonfilter -e '@.openclash.instances.openclash.env.AX6_GUARD_MODE') || return 1
-    case "$mode" in proxy|redirect) ;; *) return 1;; esac
+    case "$mode" in proxy|redirect|autonomous) ;; *) return 1;; esac
     case "$tag" in ''|*[!0-9a-f-]*) return 1;; esac
     [ "${#tag}" = 36 ] || return 1
     procd_open_instance ax6-guard-resolver

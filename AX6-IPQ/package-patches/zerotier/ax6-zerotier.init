@@ -217,7 +217,7 @@ start_service() {
 	done
 
 	if [ -f "${local_conf_path}" ]; then
-		ln -s "${local_conf_path}" "${CONFIG_PATH}"/local.conf
+		ln -sfn "${local_conf_path}" "${CONFIG_PATH}"/local.conf
 	fi
 
 	if [ -n "${port}" ]; then

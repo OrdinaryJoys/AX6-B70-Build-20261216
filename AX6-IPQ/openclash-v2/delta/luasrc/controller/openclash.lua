@@ -574,7 +574,7 @@ function action_restore_config()
 	SYS.call("mkdir -p /etc/openclash/overwrite >/dev/null 2>&1")
 	SYS.call("mkdir -p /etc/openclash/rule_provider >/dev/null 2>&1")
 	SYS.call("/etc/init.d/openclash stop >/dev/null 2>&1")
-	SYS.call("cp -f /usr/share/openclash/backup/openclash /etc/config/openclash >/dev/null 2>&1 &")
+	SYS.call("cp -f /usr/share/openclash/backup/openclash /etc/config/openclash && chmod 0600 /etc/config/openclash >/dev/null 2>&1")
 	SYS.call("cp -f /usr/share/openclash/backup/openclash_custom* /etc/openclash/custom/ >/dev/null 2>&1 &")
 	SYS.call("cp -f /usr/share/openclash/backup/openclash_force_sniffing* /etc/openclash/custom/ >/dev/null 2>&1 &")
 	SYS.call("cp -f /usr/share/openclash/backup/openclash_sniffing* /etc/openclash/custom/ >/dev/null 2>&1 &")
@@ -2694,30 +2694,49 @@ function action_myip_check()
 	end
 
 	if result.ipify and result.ipify.ip and result.ipify.ip ~= "" then
-		local geo_cmd = string.format(
-			'curl -sL -m 10 --retry 2 -A "%s" "https://api.ip.sb/geoip/%s" 2>/dev/null',
-			fs.user_agent, result.ipify.ip
-		)
-		local geo_data = SYS.exec(geo_cmd)
+		local ip_str = tostring(result.ipify.ip)
+		local valid_ip = ip_str:match("^%d+%.%d+%.%d+%.%d+$") or ip_str:match("^[0-9a-fA-F:]+$")
+		if valid_ip and #ip_str <= 45 then
+			local geo_cmd = string.format(
+				'curl -sL -m 10 --retry 2 -A %s -- %s 2>/dev/null',
+				UTIL.shellquote(tostring(fs.user_agent or "OpenClash")),
+				UTIL.shellquote("https://api.ip.sb/geoip/" .. ip_str)
+			)
+			local geo_data = SYS.exec(geo_cmd)
 
-		if geo_data and geo_data ~= "" then
-			local ok_geo, geo_json = pcall(json.parse, geo_data)
-			if ok_geo and geo_json and geo_json.ip then
-				local geo_parts = {}
-				if geo_json.country and geo_json.country ~= "" then
-					table.insert(geo_parts, geo_json.country)
+			if geo_data and geo_data ~= "" then
+				local ok_geo, geo_json = pcall(json.parse, geo_data)
+				if ok_geo and geo_json and geo_json.ip then
+					local geo_parts = {}
+					if geo_json.country and geo_json.country ~= "" then
+						table.insert(geo_parts, geo_json.country)
+					end
+					if geo_json.isp and geo_json.isp ~= "" then
+						table.insert(geo_parts, geo_json.isp)
+					end
+					local geo = table.concat(geo_parts, " ")
+					result.ipify.geo = geo
+					write_padded(json.stringify({ service = "ipify", geo = geo }))
 				end
-				if geo_json.isp and geo_json.isp ~= "" then
-					table.insert(geo_parts, geo_json.isp)
-				end
-				local geo = table.concat(geo_parts, " ")
-				result.ipify.geo = geo
-				write_padded(json.stringify({ service = "ipify", geo = geo }))
 			end
 		end
 	end
 
 	write_padded(json.stringify({ complete = true }))
+end
+
+local function ax6_valid_probe_host(raw)
+	if type(raw) ~= "string" or raw == "" or #raw > 253 then
+		return nil
+	end
+	local h = raw:gsub("^https?://([^/]+)/?.*$", "%1")
+	if not h:match("^[A-Za-z0-9%.%-]+$") and not h:match("^[A-Za-z0-9%.%-]+:%d+$") then
+		return nil
+	end
+	if h:find("%.%.") or h:sub(1, 1) == "-" or h:sub(1, 1) == "." then
+		return nil
+	end
+	return h
 end
 
 function latency_test(addr, on_result)
@@ -2728,8 +2747,11 @@ function latency_test(addr, on_result)
 		return result
 	end
 
-	if addr:match("^https?://") then
-		addr = addr:gsub("^https?://([^/]+)/?.*$", "%1")
+	addr = ax6_valid_probe_host(addr)
+	if not addr then
+		result.error = "Invalid domain parameter"
+		if on_result then on_result(result) end
+		return result
 	end
 
 	local urls = {}
@@ -2740,19 +2762,23 @@ function latency_test(addr, on_result)
 	for _, test_url in ipairs(urls) do
 		local fdi, fdo = nixio.pipe()
 		if fdi and fdo then
-			local cmd = string.format(
-				'curl -sI -m 10 --connect-timeout 3 -w "%%{http_code},%%{time_total},%%{time_connect},%%{time_appconnect}" "%s" -o /dev/null 2>/dev/null',
-				test_url
-			)
 			local pid = nixio.fork()
 			if pid > 0 then
 				fdo:close()
 				table.insert(queries, { pid = pid, fdi = fdi, data = "" })
 			elseif pid == 0 then
 				nixio.dup(fdo, nixio.stdout)
+				local devnull = nixio.open("/dev/null", "w")
+				if devnull then
+					nixio.dup(devnull, nixio.stderr)
+					devnull:close()
+				end
 				fdi:close()
 				fdo:close()
-				nixio.exec("/bin/sh", "-c", cmd)
+				nixio.exec("/usr/bin/curl", "-sI", "-m", "10", "--connect-timeout", "3",
+					"-w", "%{http_code},%{time_total},%{time_connect},%{time_appconnect}",
+					"-o", "/dev/null", "--", test_url)
+				os.exit(127)
 			else
 				if fdi then fdi:close() end
 				if fdo then fdo:close() end
@@ -2963,27 +2989,33 @@ function action_website_check()
 	end
 
 	local function launch_domain(d)
+		local clean_d = ax6_valid_probe_host(d)
+		if not clean_d then return {} end
 		local urls = {
-			"https://" .. d .. "/favicon.ico",
-			"https://" .. d
+			"https://" .. clean_d .. "/favicon.ico",
+			"https://" .. clean_d
 		}
 		local sub_queries = {}
 		for _, test_url in ipairs(urls) do
 			local fdi, fdo = nixio.pipe()
 			if fdi and fdo then
-				local cmd = string.format(
-					'curl -sI -m 10 --connect-timeout 3 -w "%%{http_code},%%{time_total},%%{time_connect},%%{time_appconnect}" "%s" -o /dev/null 2>/dev/null',
-					test_url
-				)
 				local pid = nixio.fork()
 				if pid > 0 then
 					fdo:close()
 					sub_queries[#sub_queries + 1] = { pid = pid, fdi = fdi, data = "", done = false }
 				elseif pid == 0 then
 					nixio.dup(fdo, nixio.stdout)
+					local devnull = nixio.open("/dev/null", "w")
+					if devnull then
+						nixio.dup(devnull, nixio.stderr)
+						devnull:close()
+					end
 					fdi:close()
 					fdo:close()
-					nixio.exec("/bin/sh", "-c", cmd)
+					nixio.exec("/usr/bin/curl", "-sI", "-m", "10", "--connect-timeout", "3",
+						"-w", "%{http_code},%{time_total},%{time_connect},%{time_appconnect}",
+						"-o", "/dev/null", "--", test_url)
+					os.exit(127)
 				else
 					if fdi then fdi:close() end
 					if fdo then fdo:close() end
@@ -3210,6 +3242,13 @@ function action_cdn_info()
 	local plugin_ver = HTTP.formvalue("plugin_ver") or ""
 	local core_ver = HTTP.formvalue("core_ver") or ""
 
+	if not branch:match("^[A-Za-z0-9%.%-_]+$") or
+	   (plugin_ver ~= "" and not plugin_ver:match("^[A-Za-z0-9%.%-_]+$")) or
+	   (core_ver ~= "" and not core_ver:match("^[A-Za-z0-9%.%-_]+$")) then
+		write_padded('{"complete":true,"error":"Invalid version or branch parameter"}')
+		return
+	end
+
 	if not cdns_raw or cdns_raw == "" then
 		write_padded('{"complete":true,"error":"Missing addrs parameter"}')
 		return
@@ -3219,7 +3258,7 @@ function action_cdn_info()
 	local seen = {}
 	for c in cdns_raw:gmatch("[^,]+") do
 		c = c:gsub("^%s+", ""):gsub("%s+$", "")
-		if c ~= "" and not seen[c] then
+		if c ~= "" and #c <= 256 and c:match("^https://[A-Za-z0-9%.%-_:/]+$") and not seen[c] then
 			seen[c] = true
 			table.insert(cdns, c)
 		end
@@ -3374,14 +3413,16 @@ function action_cdn_info()
 		end
 		local cmd = string.format([[
 PLUGIN_VER=""
-CORE_META_VER="%s"
+CORE_META_VER=%s
 CORE_SMART_VER=""
-CORE_ERR="%s"
-OIX_MODE="%s"
-RAW_CORE_URL="%s"
+CORE_ERR=%s
+OIX_MODE=%s
+RAW_CORE_URL=%s
+PLUGIN_URL=%s
+CORE_URL=%s
 LATENCY="null"
 
-PLUGIN_RAW=$(curl -sL -m 5 -w '\n%%{http_code} %%{time_starttransfer}' "%s" 2>/dev/null)
+PLUGIN_RAW=$(curl -sL -m 5 -w '\n%%{http_code} %%{time_starttransfer}' -- "$PLUGIN_URL" 2>/dev/null)
 P_EXIT=$?
 
 if [ $P_EXIT -eq 0 ] && [ -n "$PLUGIN_RAW" ]; then
@@ -3399,10 +3440,10 @@ else
 	LATENCY=-2
 fi
 
-CORE_RAW=$(curl -sL -m 5 -w '\n%%{http_code} %%{time_starttransfer}' "%s" 2>/dev/null)
+CORE_RAW=$(curl -sL -m 5 -w '\n%%{http_code} %%{time_starttransfer}' -- "$CORE_URL" 2>/dev/null)
 C_EXIT=$?
 if [ $C_EXIT -ne 0 ] && [ -n "$RAW_CORE_URL" ]; then
-	CORE_RAW=$(curl -sL -m 5 -w '\n%%{http_code} %%{time_starttransfer}' "$RAW_CORE_URL" 2>/dev/null)
+	CORE_RAW=$(curl -sL -m 5 -w '\n%%{http_code} %%{time_starttransfer}' -- "$RAW_CORE_URL" 2>/dev/null)
 	C_EXIT=$?
 fi
 
@@ -3432,7 +3473,7 @@ fi
 
 printf '{"plugin_ver":"%%s","core_meta_ver":"%%s","core_smart_ver":"%%s","latency":%%s,"core_error":"%%s"}\n' \
 	"$PLUGIN_VER" "$CORE_META_VER" "$CORE_SMART_VER" "${LATENCY:-null}" "$CORE_ERR"
-]], oix_core_ver, oix_core_error, oix_mode and "1" or "0", raw_core_url, plugin_url, core_url)
+]], UTIL.shellquote(tostring(oix_core_ver or "")), UTIL.shellquote(tostring(oix_core_error or "")), UTIL.shellquote(oix_mode and "1" or "0"), UTIL.shellquote(tostring(raw_core_url or "")), UTIL.shellquote(tostring(plugin_url or "")), UTIL.shellquote(tostring(core_url or "")))
 		local fdi, fdo = nixio.pipe()
 		if fdi and fdo then
 			local pid = nixio.fork()
@@ -3718,192 +3759,24 @@ function action_switch_oc_setting()
 		return
 	end
 
-	local function get_runtime_config_path()
-		local config_path = fs.uci_get_config("config", "config_path")
-		if not config_path then
-			return nil
-		end
-		local config_filename = fs.basename(config_path)
-		return "/etc/openclash/" .. config_filename
+	-- P1-1: Never allow unvalidated GET endpoints to shell-interpolate paths
+	-- into Ruby YAML.load_file or push PUT /configs?force=true bypassing ax6-stage.rb.
+	if setting == "meta_sniffer" or setting == "respect_rules" then
+		HTTP.status(403, "Forbidden")
+		HTTP.prepare_content("application/json")
+		HTTP.write_json({
+			status = "error",
+			message = "Direct runtime YAML mutation is disabled by AX6 protected core profile"
+		})
+		return
 	end
 
-	local function update_runtime_config(ruby_cmd)
-		local runtime_config_path = get_runtime_config_path()
-		if not runtime_config_path then
-			HTTP.status(500, "No config path found")
-			return false
+	if setting == "oversea" then
+		if value ~= "0" and value ~= "1" then
+			HTTP.status(400, "Invalid value")
+			return
 		end
-
-		local ruby_result = SYS.call(ruby_cmd)
-		if ruby_result ~= 0 then
-			HTTP.status(500, "Failed to modify config file")
-			return false
-		end
-
-		local daip = daip()
-		local dase = dase() or ""
-		local cn_port = cn_port()
-		if not daip or not cn_port then
-			HTTP.status(500, "Switch Failed")
-			return false
-		end
-
-		local reload_result = SYS.exec(string.format('curl -sL -m 5 --connect-timeout 2 --retry 2 -H "Content-Type: application/json" -H %s -XPUT %s -d %s 2>&1', UTIL.shellquote("Authorization: Bearer " .. tostring(dase)), UTIL.shellquote("http://" .. tostring(daip) .. ":" .. tostring(cn_port) .. "/configs?force=true"), UTIL.shellquote(json.stringify({ path = runtime_config_path }))))
-
-		if reload_result ~= "" then
-			HTTP.status(500, "Switch Failed")
-			return false
-		end
-
-		return true
-	end
-
-	if setting == "meta_sniffer" then
-		if is_running() then
-			local runtime_config_path = get_runtime_config_path()
-			local ruby_cmd
-
-			if value == "1" then
-				ruby_cmd = string.format([[
-					ruby -ryaml -rYAML -I "/usr/share/openclash" -E UTF-8 -e "
-					begin
-						config_path = '%s'
-
-						config = File.exist?(config_path) ? YAML.load_file(config_path) : {}
-						config ||= {}
-
-						if config['sniffer']&.dig('enable') == true &&
-						   config['sniffer']&.dig('parse-pure-ip') == true &&
-						   config['sniffer']&.dig('sniff')
-							exit 0
-						end
-
-						config['sniffer'] = {
-							'enable' => true,
-							'parse-pure-ip' => true,
-							'override-destination' => false
-						}
-
-						custom_sniffer_path = '/etc/openclash/custom/openclash_custom_sniffer.yaml'
-						if File.exist?(custom_sniffer_path)
-							begin
-								custom_sniffer = YAML.load_file(custom_sniffer_path)
-								if custom_sniffer&.dig('sniffer')
-									config['sniffer'].merge!(custom_sniffer['sniffer'])
-								end
-							rescue
-							end
-						end
-
-						unless config['sniffer']['sniff']
-							config['sniffer']['sniff'] = {
-								'QUIC' => { 'ports' => [443] },
-								'TLS' => { 'ports' => [443, '8443'] },
-								'HTTP' => { 'ports' => [80, '8080-8880'], 'override-destination' => false }
-							}
-						end
-
-						unless config['sniffer']['force-domain']
-							config['sniffer']['force-domain'] = ['+.netflix.com', '+.nflxvideo.net', '+.amazonaws.com']
-						end
-
-						unless config['sniffer']['skip-domain']
-							config['sniffer']['skip-domain'] = ['+.apple.com', 'Mijia Cloud', 'dlg.io.mi.com']
-						end
-
-						YAML.dump(config, config_path)
-
-					rescue => e
-						exit 1
-					end
-					" 2>/dev/null
-				]], runtime_config_path)
-			else
-				ruby_cmd = string.format([[
-					ruby -ryaml -rYAML -I "/usr/share/openclash" -E UTF-8 -e "
-					begin
-						config_path = '%s'
-
-						if File.exist?(config_path)
-							config = YAML.load_file(config_path)
-							if config&.dig('sniffer', 'enable') == false
-								exit 0
-							end
-						else
-							config = {}
-						end
-
-						config ||= {}
-						config['sniffer'] = { 'enable' => false }
-
-						YAML.dump(config, config_path)
-
-					rescue => e
-						exit 1
-					end
-					" 2>/dev/null
-				]], runtime_config_path)
-			end
-
-			if not update_runtime_config(ruby_cmd) then
-				return
-			end
-		end
-		uci:set("openclash", "config", "enable_meta_sniffer", tonumber(value))
-		uci:set("openclash", "config", "enable_meta_sniffer_pure_ip", tonumber(value))
-		uci:set("openclash", "@overwrite[0]", "enable_meta_sniffer", tonumber(value))
-		uci:set("openclash", "@overwrite[0]", "enable_meta_sniffer_pure_ip", tonumber(value))
-		uci:commit("openclash")
-	elseif setting == "respect_rules" then
-		if is_running() then
-			local runtime_config_path = get_runtime_config_path()
-			local target_value = (value == "1") and "true" or "false"
-
-			local ruby_cmd = string.format([[
-				ruby -ryaml -rYAML -I "/usr/share/openclash" -E UTF-8 -e "
-				begin
-					config_path = '%s'
-					target_value = %s
-
-					if File.exist?(config_path)
-						config = YAML.load_file(config_path)
-						if config&.dig('dns', 'respect-rules') == target_value
-							if target_value == true && (!config&.dig('dns', 'proxy-server-nameserver') || config['dns']['proxy-server-nameserver'].empty?)
-							else
-								exit 0
-							end
-						end
-					else
-						config = {}
-					end
-
-					config ||= {}
-					config['dns'] ||= {}
-					config['dns']['respect-rules'] = target_value
-
-					if target_value == true
-						if !config['dns']['proxy-server-nameserver'] || config['dns']['proxy-server-nameserver'].empty?
-							config['dns']['proxy-server-nameserver'] = ['114.114.114.114', '119.29.29.29', '8.8.8.8', '1.1.1.1']
-						end
-					end
-
-					YAML.dump(config, config_path)
-
-				rescue => e
-					exit 1
-				end
-				" 2>/dev/null
-			]], runtime_config_path, target_value)
-
-			if not update_runtime_config(ruby_cmd) then
-				return
-			end
-		end
-		uci:set("openclash", "config", "enable_respect_rules", tonumber(value))
-		uci:set("openclash", "@overwrite[0]", "enable_respect_rules", tonumber(value))
-		uci:commit("openclash")
-	elseif setting == "oversea" then
-		oversea_v6_setting = fs.uci_get_config("config", "ipv6_enable") or "0"
+		local oversea_v6_setting = fs.uci_get_config("config", "ipv6_enable") or "0"
 		if oversea_v6_setting ~= "0" then
 			uci:set("openclash", "config", "china_ip6_route", value)
 		end
@@ -5294,7 +5167,7 @@ function action_overwrite_subscribe_info()
 				return
 			end
 			local is_valid_url = false
-			if url:match("^https?://[%w%.%-_~:/%?#%[%]@!$&'%(%)%*%+,;=%%]+$") and not url:find("[%s%c"`$\\|;&]") then
+			if url:match("^https?://[%w%.%-_~:/%?#%[%]@!$&'%(%)%*%+,;=%%]+$") and not url:find('[%s%c"\'`$\\|;]') then
 				is_valid_url = true
 			end
 			if not is_valid_url then

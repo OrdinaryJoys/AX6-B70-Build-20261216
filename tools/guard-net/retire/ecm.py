@@ -182,8 +182,11 @@ def match(raw,epoch,entries,*,complete,preview=False):
     for row in entries[:len(state['rows'])]:
         expect(state['rows'][row['serial']][0]==row['family'])
     if complete:
+        # P1-5 / RT-K-04: decouple retirement completion from unrelated bridged,
+        # non-ported, DNAT, or multicast NSS flows that ax6_match() intentionally
+        # leaves accelerated; require all targeted entries ACKed and zero pending.
         expect(state['expected']==state['complete']==len(entries)
-               and not any(state['pending']+state['active']))
+               and not any(state['pending']))
     return state
 
 
@@ -221,7 +224,7 @@ def retire(epoch,entries,deadline):
     while time.monotonic()<deadline:
         raw=status()
         state=match(raw,epoch,entries,complete=False)
-        if state['complete']==len(entries) and not any(state['active']+state['pending']):
+        if state['complete']==len(entries) and not any(state['pending']):
             match(raw,epoch,entries,complete=True)
             expect(status()==raw)
             return raw

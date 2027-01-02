@@ -51,6 +51,40 @@ LEASE = 'ax6_service_lease'
 UID = 'ax6_uid_guard'
 EFFECTIVE = Path('/tmp/ax6-openclash-effective.state')
 CONFIG = Path('/tmp/ax6-openclash/config.yaml')
+PROFILE_CONF = Path('/etc/ax6-profile.conf')
+PROFILE_P_NET = Path('/usr/sbin/ax6-profile-p-net')
+
+
+def ax6_profile(conf=None):
+    """Fail-closed deployment profile reader: returns 'P' only on explicit,
+    root-owned, non-symlink AX6_PROFILE=P; defaults to 'Z' (zero-trust)."""
+    path = PROFILE_CONF if conf is None else Path(conf)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return 'Z'
+    try:
+        with os.fdopen(fd, 'rb') as f:
+            st = os.fstat(fd)
+            if not (stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+                    and st.st_uid == 0 and not (st.st_mode & 0o022)
+                    and 0 < st.st_size <= 4096):
+                return 'Z'
+            raw = f.read(4097)
+    except OSError:
+        return 'Z'
+    val = 'Z'
+    for line in raw.decode('ascii', 'ignore').splitlines():
+        if line == 'AX6_PROFILE=P':
+            val = 'P'
+        elif line == 'AX6_PROFILE=Z':
+            val = 'Z'
+    return val
+
+
+def _profile_p_net(action):
+    if PROFILE_P_NET.is_file() and not PROFILE_P_NET.is_symlink() and os.access(PROFILE_P_NET, os.X_OK):
+        run(str(PROFILE_P_NET), action, timeout=3.0)
 
 
 def require(ok):
@@ -156,6 +190,12 @@ def both(values):
 
 
 def close():
+    # P0-5: Under explicit Profile P (Home Autonomous Mode), never install
+    # ax6_uid_guard FENCE that blackholes UID 51951 (ax6proxy); clear any
+    # residual Profile Z barrier tables cleanly.
+    if ax6_profile() == 'P':
+        run(NFT, '-f', '-', body=b'destroy table inet ax6_uid_guard\ndestroy table inet ax6_service_lease\n')
+        return
     # Both barriers change in one kernel transaction. A missing policy cannot
     # authorize a lease. The separate UID barrier also covers first boot.
     try:
@@ -350,12 +390,40 @@ def register_proxy():
         require(read(INCLUDE)==PROXY_HOOK)
 
 
+def proxy_check_p(expected_tag=None):
+    """Profile P (Home Autonomous Mode) readiness & nftables sync check."""
+    require(ax6_profile() == 'P')
+    row = service('openclash')
+    tag = row['env']['AX6_CORE_TX']
+    require(re.fullmatch('[a-f0-9-]{36}', tag))
+    if expected_tag is not None:
+        require(tag == expected_tag)
+    mode = row['env']['AX6_GUARD_MODE']
+    require(mode in ('proxy', 'redirect', 'autonomous') and
+            run('uci', '-q', 'get', 'openclash.config.ax6_guard_mode').strip() == mode.encode())
+    pid = observe._process(row, 'AX6_CORE_TX', tag, Path('/etc/openclash/core/clash_meta'),
+                           mode=mode, uid=51951)
+    receipt = observe._applied(EFFECTIVE, tag, profile='P')
+    if mode == 'autonomous':
+        require(observe.proxy_socket(pid, 7890, 51951) and observe.proxy_socket(pid, 7892, 51951))
+    else:
+        require(observe.proxy_socket(pid, 7890 if mode == 'proxy' else 7892, 51951))
+    require(('inet', UID) not in tables())
+    _profile_p_net('apply')
+    require(service('openclash') == row and observe._applied(EFFECTIVE, tag, profile='P') == receipt)
+    return tag, mode, receipt
+
+
 def proxy_check():
     import oc_tx
     oc_tx.require_clock()
     # Never perform a repair or infer admission from a service check.
     registered()
     require(read(INCLUDE)==PROXY_HOOK)
+    if ax6_profile() == 'P':
+        proxy_check_p()
+        require(read(INCLUDE)==PROXY_HOOK)
+        return
     row=service('openclash')
     tag=row['env']['AX6_CORE_TX']
     require(re.fullmatch('[a-f0-9-]{36}',tag))
@@ -694,9 +762,11 @@ def main(args):
     os.umask(0o077)
     if len(args)==2 and args[0]=='event':
         event(args[1])
-        if args[1]=='boot':
+        if args[1]=='boot' and ax6_profile()!='P':
             import deny
             deny.apply(sys.modules[__name__],cold=True)
+        elif args[1] in ('stop','openclash','revoke') and ax6_profile()=='P':
+            _profile_p_net('clear')
     elif args and args[0].startswith('oc-'):
         import oc_tx
         oc_tx.main(sys.modules[__name__],args)

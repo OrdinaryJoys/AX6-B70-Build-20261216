@@ -1,0 +1,123 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# P0-5: Dedicated isolated nftables ingress & DNS helper for AX6 Profile P
+# (Home Autonomous Mode). Strictly no-op under Profile Z (Zero-Trust).
+# Owns ONLY `table inet ax6_openclash_p` — never modifies `inet fw4` or `ax6_guard_net`.
+set -eu
+
+CONF="${AX6_PROFILE_CONF:-/etc/ax6-profile.conf}"
+NFT="${AX6_NFT_BIN:-nft}"
+UCI="${AX6_UCI_BIN:-uci}"
+ZT_BYPASS_IPS="${AX6_ZT_BYPASS_IPS:-}"
+
+read_profile() {
+	_rp="Z"
+	if [ -f "$CONF" ] && [ ! -L "$CONF" ]; then
+		_val=$(awk -F= '/^AX6_PROFILE=[PZ]$/ {v=$2} END {print v}' "$CONF" 2>/dev/null || true)
+		[ "$_val" = "P" ] && _rp="P"
+	fi
+	printf '%s\n' "$_rp"
+}
+
+emit_clear() {
+	printf 'destroy table inet ax6_openclash_p\n'
+}
+
+emit_ruleset() {
+	_mode=$("$UCI" -q get openclash.config.ax6_guard_mode 2>/dev/null || echo redirect)
+	_redir_port=$("$UCI" -q get openclash.config.proxy_port 2>/dev/null || echo 7892)
+	_dns_port=$("$UCI" -q get openclash.config.dns_port 2>/dev/null || echo 7874)
+	_self_proxy=$("$UCI" -q get openclash.config.router_self_proxy 2>/dev/null || echo 0)
+	_redir_dns=$("$UCI" -q get openclash.config.enable_redirect_dns 2>/dev/null || echo 0)
+	case "$_redir_port" in ''|*[!0-9]*) _redir_port=7892 ;; esac
+	case "$_dns_port" in ''|*[!0-9]*) _dns_port=7874 ;; esac
+
+	emit_clear
+	# In explicit proxy-only mode without DNS redirect, no kernel interception needed.
+	if [ "$_mode" = "proxy" ] && [ "$_redir_dns" != "1" ]; then
+		return 0
+	fi
+
+	cat <<EOF
+table inet ax6_openclash_p {
+  set reserved_v4 {
+    type ipv4_addr
+    flags interval
+    elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 }
+  }
+  set reserved_v6 {
+    type ipv6_addr
+    flags interval
+    elements = { ::/128, ::1/128, fc00::/7, fe80::/10, ff00::/8 }
+  }
+  chain prerouting {
+    type nat hook prerouting priority dstnat - 5; policy accept;
+    iifname != "br-lan" return
+EOF
+	# Optional ZeroTier LAN client bypass list (comma-separated canonical IPv4s)
+	if [ -n "$ZT_BYPASS_IPS" ]; then
+		for _ip in $(printf '%s' "$ZT_BYPASS_IPS" | tr ',' ' '); do
+			case "$_ip" in
+				[0-9]*.[0-9]*.[0-9]*.[0-9]*)
+					printf '    ip saddr %s return\n' "$_ip"
+					;;
+			esac
+		done
+	fi
+	if [ "$_redir_dns" = "1" ]; then
+		printf '    meta l4proto { tcp, udp } th dport 53 redirect to :%s\n' "$_dns_port"
+	fi
+	if [ "$_mode" = "redirect" ] || [ "$_mode" = "autonomous" ]; then
+		cat <<EOF
+    ip daddr @reserved_v4 return
+    ip6 daddr @reserved_v6 return
+    meta l4proto tcp redirect to :${_redir_port}
+EOF
+	fi
+	printf '  }\n'
+
+	if [ "$_self_proxy" = "1" ] && { [ "$_mode" = "redirect" ] || [ "$_mode" = "autonomous" ]; }; then
+		cat <<EOF
+  chain output {
+    type nat hook output priority -100; policy accept;
+    oifname "lo" return
+    meta skuid 51951 return
+    meta skuid 51952 return
+    ip daddr @reserved_v4 return
+    ip6 daddr @reserved_v6 return
+    meta l4proto tcp redirect to :${_redir_port}
+  }
+EOF
+	fi
+	printf '}\n'
+}
+
+cmd="${1:-status}"
+prof=$(read_profile)
+
+case "$cmd" in
+	clear)
+		emit_clear | "$NFT" -f -
+		;;
+	render)
+		if [ "$prof" != "P" ]; then
+			emit_clear
+		else
+			emit_ruleset
+		fi
+		;;
+	apply|sync)
+		if [ "$prof" != "P" ]; then
+			emit_clear | "$NFT" -f - >/dev/null 2>&1 || true
+			exit 0
+		fi
+		emit_ruleset | "$NFT" -f -
+		;;
+	status)
+		printf 'profile=%s\n' "$prof"
+		;;
+	*)
+		printf 'usage: ax6-profile-p-net <apply|sync|clear|render|status>\n' >&2
+		exit 64
+		;;
+esac

@@ -162,11 +162,15 @@ def install(src,dst):
 
 def ready(r,tag,mode,port):
     require_clock()
-    require(re.fullmatch('[0-9a-f-]{36}',tag) and mode in ('proxy','redirect'))
+    allowed=('proxy','redirect','autonomous') if r.ax6_profile()=='P' else ('proxy','redirect')
+    require(re.fullmatch('[0-9a-f-]{36}',tag) and mode in allowed)
     require(1024<=port<=65535 and port not in (7874,7890,7892))
     row=r.service('openclash')
     pid=r.observe._process(row,'AX6_CORE_TX',tag,ROOT/'core/clash_meta',mode=mode,uid=51951)
-    require(r.observe.proxy_socket(pid,7890 if mode=='proxy' else 7892,51951))
+    if mode=='autonomous':
+        require(r.observe.proxy_socket(pid,7890,51951) and r.observe.proxy_socket(pid,7892,51951))
+    else:
+        require(r.observe.proxy_socket(pid,7890 if mode=='proxy' else 7892,51951))
     require(r.observe.listener(pid,port,51951))
     for proto in ('tcp','udp'):
         require(r.observe.listener(pid,7874,51951,proto))
@@ -231,7 +235,10 @@ def main(r,args):
     elif args[0]=='oc-ready' and len(args)==4:
         wait(lambda:ready(r,args[1],args[2],int(args[3])))
     elif args[0]=='oc-joint' and len(args)==2:
-        wait(lambda:require(r._observe(None,args[1]).valid()))
+        if r.ax6_profile()=='P':
+            wait(lambda:r.proxy_check_p(args[1]))
+        else:
+            wait(lambda:require(r._observe(None,args[1]).valid()))
     else:
         with r.lock('oc-journal'):
             if args[0]=='oc-install' and len(args)==5:
@@ -716,8 +723,14 @@ def confirm(r,tag,raw,expected,owner):
     rendered=current(r,ROOT/raw.name)
     stage=r.encode(['staging',owner,expected,raw.name,rendered])
     require(rendered and r.read(r.RUN/'activation',1024)==stage)
-    inst=r._observe(None,tag)
-    record=receipt(r,inst,raw)
+    if r.ax6_profile()=='P':
+        _,pmode,eff_raw=r.proxy_check_p(tag)
+        record=r.encode(['active-p-v1',tag,pmode,r.digest(str(raw).encode()),
+                         r.config_hash(raw),r.config_hash(ROOT/raw.name),
+                         r.config_hash(),r.digest(eff_raw)])
+    else:
+        inst=r._observe(None,tag)
+        record=receipt(r,inst,raw)
     require(matching(r,raw,expected,owner)==h and current(r,ROOT/raw.name)==rendered
             and r.read(r.RUN/'activation',1024)==stage)
     if h:

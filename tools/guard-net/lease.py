@@ -28,7 +28,7 @@ table inet ax6_service_lease {{
   meta l4proto {{ tcp, udp }} th dport {{ 53,7890,7892 }} counter name stopped drop
   iifname "{wan}" udp sport 67 udp dport 68 return
   iifname "{wan}" udp sport 547 udp dport 546 return
-  iifname "{wan}" ct direction reply ct state established udp sport 123 return
+  iifname "{wan}" udp sport 123 ct direction reply ct state established return
   iifname "{wan}" udp sport 9993 udp dport 9993 return
   iifname "{wan}" tcp sport 853 ct direction reply ct state established return
   iifname "{wan}" meta l4proto {{ tcp, udp }} counter name stopped drop
@@ -44,7 +44,8 @@ table inet ax6_service_lease {{
   oifname "lo" return
   oifname "{wan}" meta skuid 0 udp sport 68 udp dport 67 return
   oifname "{wan}" meta skuid 0 udp sport 546 udp dport 547 return
-  oifname "{wan}" meta skuid 0 ct direction original udp dport 123 return
+  oifname "{wan}" meta skuid 0 udp dport 123 ct direction original return
+  oifname "{wan}" meta skuid 123 udp dport 123 ct direction original return
   oifname "{wan}" meta skuid 0 udp sport 9993 udp dport 9993 return
   oifname "{wan}" meta skuid 51952 tcp dport 853 ct direction original return
   meta l4proto @alive return

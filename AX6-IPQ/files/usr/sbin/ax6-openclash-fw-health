@@ -94,7 +94,7 @@ probe() {
 	contract || { unavailable 'init contract absent/changed (possible plugin replacement)'; return 2; }
 	# Guard V2 has a single ingress owner. Never rebuild broad fw4 rules.
 	case "$(get ax6_guard_mode)" in
-		proxy|redirect)
+		proxy|redirect|autonomous)
 			/usr/sbin/ax6-guard-v2 proxy-check && return 0
 			unavailable 'guarded proxy service or policy unconfirmed'
 			return 2 ;;

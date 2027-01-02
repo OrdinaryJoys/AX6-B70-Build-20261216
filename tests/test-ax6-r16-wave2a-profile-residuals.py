@@ -230,7 +230,7 @@ Dir.mktmpdir do |td|
   p_out = normalize(Marshal.load(Marshal.dump(sample)), 'autonomous', '9090')
   raise "P kept external-doh-server" if p_out.key?('external-doh-server')
   raise "P dropped fake-ip" unless p_out['dns']['enhanced-mode'] == 'fake-ip'
-  raise "P dropped store-selected" unless p_out['profile'] == {'store-selected' => true}
+  raise "P dropped store-selected" unless p_out['profile'] == {'store-selected' => true, 'store-fake-ip' => true}
   raise "P missing port/redir-port" unless p_out['port'] == 7890 && p_out['redir-port'] == 7892
 end
 puts "R16E_RUBY_OK"
@@ -314,7 +314,8 @@ puts "R16E_RUBY_OK"
         for needle in (
             'iifname "wan.100" udp sport 67 udp dport 68 return',
             'iifname "wan.100" udp sport 547 udp dport 546 return',
-            'iifname "wan.100" ct direction reply ct state established udp sport 123 return',
+            'iifname "wan.100" udp sport 123 ct direction reply ct state established return',
+            'oifname "wan.100" meta skuid 123 udp dport 123 ct direction original return',
             'iifname "wan.100" udp sport 9993 udp dport 9993 return',
             'oifname "wan.100" meta skuid 0 udp sport 9993 udp dport 9993 return',
         ):

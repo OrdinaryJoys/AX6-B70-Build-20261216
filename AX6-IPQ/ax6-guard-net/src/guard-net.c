@@ -194,6 +194,10 @@ static bool append_egress(char **a)
         (!proto && !equal(a[3],"tcp")) || p.egresses==MAX_EGRESS ||
         !address(a[4],k) || !parse_port(a[5],&port))
         return false;
+    /* P2-3: reject duplicates of primary cloud[k]:443 (proxy) or :853 (dns). */
+    if (!proto && equal(a[4], p.cloud[k]) &&
+        ((target && port == 443) || (!target && port == 853)))
+        return false;
     for (unsigned i=0;i<p.egresses;i++) {
         const struct egress_ep *e=&p.eg[i];
         if (e->k==k && e->target==target && e->proto==proto &&
@@ -472,8 +476,9 @@ static void emit(void)
          "\n  udp sport 547 udp dport 546 accept");
     printf("  oifname \"%s\" meta skuid 0 udp sport 68 udp dport 67 accept\n"
            "  oifname \"%s\" meta skuid 0 udp sport 546 udp dport 547 accept\n"
-           "  oifname \"%s\" meta skuid 0 ct direction original udp dport 123 accept\n",
-           p.wan, p.wan, p.wan);
+           "  oifname \"%s\" meta skuid 0 ct direction original udp dport 123 accept\n"
+           "  oifname \"%s\" meta skuid 123 ct direction original udp dport 123 accept\n",
+           p.wan, p.wan, p.wan, p.wan);
     puts("  ct state invalid counter name outblock drop");
     translated(true);
     puts("  ct status dnat counter name outblock drop");
@@ -481,19 +486,24 @@ static void emit(void)
     for (unsigned k=0;k<2;k++) local_rules(k,true);
     puts("  counter name outblock drop\n }\n}");
     puts("table bridge ax6_guard_l2 {\n counter peers {}");
-    if (p.live[IOT] || p.live[GUEST]) {
+    /* P2-3: keep revoked IOT/GUEST MACs isolated at L2 rather than releasing them. */
+    bool has_l2_iso = false;
+    for (unsigned i=0;i<p.devices;i++) {
+        if (p.dev[i].role==IOT || p.dev[i].role==GUEST) { has_l2_iso = true; break; }
+    }
+    if (has_l2_iso) {
         printf(" set l2_isolated { type ether_addr; elements = { ");
         bool first=true;
         for (unsigned i=0;i<p.devices;i++) {
             const struct device *d=&p.dev[i];
-            if (!d->active || (d->role!=IOT && d->role!=GUEST)) continue;
+            if (d->role!=IOT && d->role!=GUEST) continue;
             printf("%s%s",first?"":", ",d->mac);
             first=false;
         }
         puts(" }; }");
     }
     puts(" chain path {\n  type filter hook forward priority -15; policy accept;");
-    if (p.live[IOT] || p.live[GUEST])
+    if (has_l2_iso)
         puts("  ether saddr @l2_isolated counter name peers drop\n  ether daddr @l2_isolated counter name peers drop");
     for (unsigned i=0;i<p.ports;i++)
         printf("  iifname \"%s\" counter name peers drop\n  oifname \"%s\" counter name peers drop\n",

@@ -490,7 +490,9 @@ ax6_validate_source()
 {
    local edits
    edits=$(uci -q changes openclash) && [ -z "$edits" ] || return 1
-   [ "$(uci_get_config redirect_dns || echo 0)" = 0 ] || return 1
+   if [ "${AX6_PROFILE:-Z}" != P ]; then
+      [ "$(uci_get_config redirect_dns || echo 0)" = 0 ] || return 1
+   fi
    if uci -q get 'openclash.@overwrite[0]' >/dev/null; then return 1; fi
    # Enabled external overrides need separate review. Never evaluate
    # downloaded shell, Ruby, UCI or cron text as part of a subscription.

@@ -11,6 +11,14 @@ VERBOSE=
 
 [ -t 2 ] && export TTY=1
 
+# P0-5 / P1-8: Under explicit Profile P (Home Autonomous Mode), do not spawn
+# Python3 ax6-guard-event (nor re-arm ax6_uid_guard FENCE) on every fw4 reload.
+# Profile Z (default) runs ax6-guard-event unconditionally.
+ax6_profile_is_p() {
+	[ -f /etc/ax6-profile.conf ] && [ ! -L /etc/ax6-profile.conf ] &&
+		[ "$(awk -F= '/^AX6_PROFILE=[PZ]$/ {v=$2} END {print v}' /etc/ax6-profile.conf 2>/dev/null)" = "P" ]
+}
+
 die() {
 	[ -n "$QUIET" ] || echo "$@" >&2
 	exit 1
@@ -19,7 +27,7 @@ die() {
 start() {
 	{
 		flock -x 1000 || { echo "fw4: unable to acquire firewall lock" >&2; return 1; }
-		/usr/sbin/ax6-guard-event fw4 || return 1
+		ax6_profile_is_p || /usr/sbin/ax6-guard-event fw4 || return 1
 
 		case "$1" in
 			start)
@@ -92,7 +100,7 @@ print() {
 stop() {
 	{
 		flock -x 1000 || { echo "fw4: unable to acquire firewall lock" >&2; return 1; }
-		/usr/sbin/ax6-guard-event fw4 || return 1
+		ax6_profile_is_p || /usr/sbin/ax6-guard-event fw4 || return 1
 
 		local result
 		nft destroy table inet fw4
@@ -109,7 +117,7 @@ stop() {
 flush() {
 	{
 		flock -x 1000 || { echo "fw4: unable to acquire firewall lock" >&2; return 1; }
-		/usr/sbin/ax6-guard-event fw4 || return 1
+		ax6_profile_is_p || /usr/sbin/ax6-guard-event fw4 || return 1
 
 		local dummy family table list result=0
 		list=$(mktemp /tmp/fw4-flush.XXXXXX) || return 1
@@ -138,7 +146,7 @@ flush() {
 reload_sets() {
 	{
 		flock -x 1000 || { echo "fw4: unable to acquire firewall lock" >&2; return 1; }
-		/usr/sbin/ax6-guard-event fw4 || return 1
+		ax6_profile_is_p || /usr/sbin/ax6-guard-event fw4 || return 1
 
 		local batch result
 		batch=$(mktemp /tmp/fw4-sets.XXXXXX) || return 1

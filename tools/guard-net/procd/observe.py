@@ -75,7 +75,7 @@ def listener(pid, port, uid, protocol='tcp', *, family=4):
     return _owned({(af,proto,port):(pid,uid,_LOOP[af])})
 
 
-def _applied(path, tag):
+def _applied(path, tag, *, profile='Z'):
     st = path.lstat()
     ensure(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
            and not st.st_mode & 0o022)
@@ -84,8 +84,15 @@ def _applied(path, tag):
     ensure(len(fields) == 15 and raw.endswith(b'\n'))
     ensure(fields[10] == 'generation=' + sha256(('\n'.join(fields[:10])+'\n').encode()).hexdigest())
     ensure(raw == ('\n'.join(fields)+'\n').encode())
-    ensure(fields[0] == 'en_mode=redir-host' and fields[3:5] == ['enable_udp_proxy=0', 'enable_v6_udp_proxy=0']
-           and fields[8:10] == ['router_self_proxy=0', 'enable_redirect_dns=0'])
+    if profile == 'P':
+        ensure(fields[0] in ('en_mode=redir-host', 'en_mode=fake-ip')
+               and fields[3] in ('enable_udp_proxy=0', 'enable_udp_proxy=1')
+               and fields[4] in ('enable_v6_udp_proxy=0', 'enable_v6_udp_proxy=1')
+               and fields[8] in ('router_self_proxy=0', 'router_self_proxy=1')
+               and fields[9] in ('enable_redirect_dns=0', 'enable_redirect_dns=1'))
+    else:
+        ensure(fields[0] == 'en_mode=redir-host' and fields[3:5] == ['enable_udp_proxy=0', 'enable_v6_udp_proxy=0']
+               and fields[8:10] == ['router_self_proxy=0', 'enable_redirect_dns=0'])
     ensure(fields[11] == 'applied=' + fields[10].split('=')[1])
     ensure(re.fullmatch(r'published_at=[0-9]+', fields[12]))
     ensure(fields[13:] == ['request_id='+tag, 'owner=start'])

@@ -83,7 +83,18 @@ static int pinned(int fd)
     pid_t p = fork();
     if (p < 0) return 0;
     if (p == 0) {
-        if (dup2(fd, 0) < 0 || dup2(out[1], 1) < 0) _exit(125);
+        if (fd == 0) {
+            if (fcntl(0, F_SETFD, 0) < 0) _exit(125);
+        } else if (dup2(fd, 0) < 0) {
+            _exit(125);
+        }
+        /* P2-2: if fd 0 and fd 1 were both closed at entry, pipe2(O_CLOEXEC) may
+         * assign out[1]==1; POSIX dup2(1,1) is a no-op leaving FD_CLOEXEC set. */
+        if (out[1] == 1) {
+            if (fcntl(1, F_SETFD, 0) < 0) _exit(125);
+        } else if (dup2(out[1], 1) < 0) {
+            _exit(125);
+        }
         execl("/bin/busybox", "busybox", "sha256sum", (char *)NULL);
         _exit(126);
     }
@@ -112,6 +123,35 @@ static int tag_ok(const char *tag)
     return 1;
 }
 
+static int profile_is_p(void)
+{
+    struct stat s;
+    char buf[512];
+    int fd = open("/etc/ax6-profile.conf", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return 0;
+    if (fstat(fd, &s) || !S_ISREG(s.st_mode) || s.st_nlink != 1 ||
+        s.st_uid != 0 || s.st_gid != 0 || (s.st_mode & 0022) ||
+        s.st_size <= 0 || s.st_size >= (off_t)sizeof(buf)) {
+        close(fd);
+        return 0;
+    }
+    ssize_t n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    buf[n] = '\0';
+    int is_p = 0;
+    char *line = buf;
+    while (*line) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        if (!strcmp(line, "AX6_PROFILE=P")) is_p = 1;
+        else if (!strcmp(line, "AX6_PROFILE=Z")) is_p = 0;
+        if (!nl) break;
+        line = nl + 1;
+    }
+    return is_p;
+}
+
 int main(int argc, char **argv)
 {
     int proxy = argc == 7 && !strcmp(argv[1], "proxy") &&
@@ -131,11 +171,12 @@ int main(int argc, char **argv)
         prctl(PR_GET_NO_NEW_PRIVS, 0L, 0L, 0L, 0L) != 1) return 78;
     umask(077);
     const char *key = proxy ? "AX6_CORE_TX" : "AX6_RESOLVER_TX";
-    char tx[37], kind[9];
+    char tx[37], kind[16];
     if (proxy || dns) {
         const char *tag = getenv(key), *mode = getenv("AX6_GUARD_MODE");
-        if (!tag_ok(tag) || !mode ||
-            (strcmp(mode, "proxy") && strcmp(mode, "redirect"))) return 79;
+        int mode_ok = mode && (!strcmp(mode, "proxy") || !strcmp(mode, "redirect") ||
+            (proxy && !strcmp(mode, "autonomous") && profile_is_p()));
+        if (!tag_ok(tag) || !mode_ok) return 79;
         memcpy(tx, tag, sizeof(tx));
         strcpy(kind, mode);
     }

@@ -16,6 +16,13 @@ case "$COUNTRY" in
         ;;
 esac
 
+# Keep-config safety (P1-7): only apply initial radio defaults once so user
+# channels/HT modes preserved across sysupgrade are not clobbered; still apply regdom.
+if [ "$(uci -q get system.@ax6_init[0].wifi_tuned 2>/dev/null || echo 0)" = "1" ]; then
+    iw reg set "$COUNTRY" 2>/dev/null
+    exit 0
+fi
+
 RADIOS="$(uci show wireless 2>/dev/null | awk -F'[.=]' '/=wifi-device/{print $2}')"
 
 for radio in $RADIOS; do
@@ -67,6 +74,9 @@ for radio in $RADIOS; do
 done
 
 if uci -q commit wireless; then
+    uci -q get system.@ax6_init[0] >/dev/null 2>&1 || uci -q add system ax6_init >/dev/null
+    uci -q set system.@ax6_init[0].wifi_tuned='1'
+    uci -q commit system
     logger -t ax6-wifi-tune "WiFi configured: country=$COUNTRY, radios=$(echo "$RADIOS" | wc -w)"
 else
     logger -t ax6-wifi-tune "ERROR: uci commit wireless failed — WiFi may use board defaults (CN)"

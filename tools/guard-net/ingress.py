@@ -93,6 +93,11 @@ def _expect_barriers(actual,wan):
     rule(_SERVICE,'incoming',match(meta('iifname'),'lo'),done)
     rule(_SERVICE,'incoming',alive,done)
     rule(_SERVICE,'incoming',tcpudp,match(payload('th','dport'),ports),*blocked)
+    rule(_SERVICE,'incoming',incoming,match(payload('udp','sport'),67),match(payload('udp','dport'),68),done)
+    rule(_SERVICE,'incoming',incoming,match(payload('udp','sport'),547),match(payload('udp','dport'),546),done)
+    rule(_SERVICE,'incoming',incoming,match(payload('udp','sport'),123),
+         ct('direction','reply'),ct('state','established','in'),done)
+    rule(_SERVICE,'incoming',incoming,match(payload('udp','sport'),9993),match(payload('udp','dport'),9993),done)
     rule(_SERVICE,'incoming',incoming,match(payload('tcp','sport'),853),
          ct('direction','reply'),ct('state','established','in'),done)
     rule(_SERVICE,'incoming',incoming,tcpudp,*blocked)
@@ -100,6 +105,16 @@ def _expect_barriers(actual,wan):
     rule(_SERVICE,'routed',incoming,tcpudp,*blocked)
     rule(_SERVICE,'routed',outgoing,tcpudp,*blocked)
     rule(_SERVICE,'outgoing',match(meta('oifname'),'lo'),done)
+    rule(_SERVICE,'outgoing',outgoing,match(meta('skuid'),0),
+         match(payload('udp','sport'),68),match(payload('udp','dport'),67),done)
+    rule(_SERVICE,'outgoing',outgoing,match(meta('skuid'),0),
+         match(payload('udp','sport'),546),match(payload('udp','dport'),547),done)
+    rule(_SERVICE,'outgoing',outgoing,match(meta('skuid'),0),
+         match(payload('udp','dport'),123),ct('direction','original'),done)
+    rule(_SERVICE,'outgoing',outgoing,match(meta('skuid'),123),
+         match(payload('udp','dport'),123),ct('direction','original'),done)
+    rule(_SERVICE,'outgoing',outgoing,match(meta('skuid'),0),
+         match(payload('udp','sport'),9993),match(payload('udp','dport'),9993),done)
     rule(_SERVICE,'outgoing',outgoing,match(meta('skuid'),51952),
          match(payload('tcp','dport'),853),ct('direction','original'),done)
     rule(_SERVICE,'outgoing',alive,done)
@@ -121,7 +136,7 @@ def coherent(rows,mode):
         (kind,v),=row.items()
         group=v.get('name') if kind=='table' else v.get('table')
         if group in barriers:
-            require(len(barriers[group])<24)
+            require(len(barriers[group])<40)
             barriers[group].append(row)
             continue
         if v.get('family')=='inet' and v.get('table')=='fw4':
@@ -172,16 +187,19 @@ def coherent(rows,mode):
     accept={'accept':None}
     relay=match(meta('skuid'),51951)
     out=[e for e in rules['egress'] if relay in e]
-    require(len(out)==2)
+    require(len(out)>=2)
     seen=set()
+    matched_out=0
     for af,proto in ((4,'ip'),(6,'ip6')):
         key='ipv%d_addr'%af
         src,dst='s%d_work'%af,'d%d_work'%af
         src_items=members(src,['ifname','ether_addr',key])
         dst_items=members(dst,['ifname',key])
-        require([(d,ip) for d,_,ip in src_items]==dst_items)
-        e,=[x for x in out if len(x)==6 and
-            x[1].get('match',{}).get('left')==payload(proto,'daddr')]
+        require([[d,ip] for d,_,ip in src_items]==dst_items)
+        af_out=[x for x in out if len(x)==6 and
+                x[1].get('match',{}).get('left')==payload(proto,'daddr')]
+        require(len(af_out)>=1)
+        e=af_out[0]
         wan=e[0]['match']['right']
         remote=addr(e[1]['match']['right'],af)
         require(valid_iface(wan))
@@ -198,6 +216,17 @@ def coherent(rows,mode):
         peer=match(payload(proto,'daddr'),remote)
         dest=match(payload('tcp','dport'),443)
         require(e==[match(meta('oifname'),wan),peer,relay,original,dest,accept])
+        # P0-4: validate optional E <4|6> proxy <tcp|udp> <ip> <port> multi-egress rules.
+        for extra in af_out[1:]:
+            extra_ip=addr(extra[1]['match']['right'],af)
+            dport_m=extra[4].get('match',{})
+            l4_left=dport_m.get('left')
+            l4_port=dport_m.get('right')
+            require(l4_left in (payload('tcp','dport'),payload('udp','dport'))
+                    and type(l4_port) is int and 1<=l4_port<=65535
+                    and extra==[match(meta('oifname'),wan),match(payload(proto,'daddr'),extra_ip),
+                                relay,original,match(l4_left,l4_port),accept])
+        matched_out+=len(af_out)
         if redirect:
             require(rules['intercept'].count([source,peer,dest,original,{'redirect':{'port':7892}}])==1)
             origin=[ct('status','dnat','in'),ct(proto+' daddr',remote,dir='original'),
@@ -210,5 +239,5 @@ def coherent(rows,mode):
             rx=[port('dport'),original,source,accept]
             tx=[port('sport'),*reply,target,accept]
         require(rules['incoming'].count(rx)==rules['egress'].count(tx)==1)
-    require(len(seen)==1)
+    require(matched_out==len(out) and len(seen)==1)
     _expect_barriers(barriers,next(iter(seen))[0])

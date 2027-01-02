@@ -35,7 +35,7 @@ def read_regular(path: Path, max_bytes: int) -> bytes:
     return data
 
 
-def parse_usign_ed25519_pubkey(blob: bytes, label: str) -> bytes:
+def parse_usign_ed25519_pubkey(blob: bytes, label: str) -> tuple:
     if len(blob) > 512:
         raise ValueError(f"{label}: pubkey too large")
     lines = blob.split(b"\n")
@@ -47,7 +47,9 @@ def parse_usign_ed25519_pubkey(blob: bytes, label: str) -> bytes:
         raise ValueError(f"{label}: invalid base64") from exc
     if len(raw) != 42 or raw[:2] != b"Ed":
         raise ValueError(f"{label}: expected 42-byte Ed25519 usign pubkey")
-    return raw[2:10]  # 8-byte key fingerprint
+    # Return (8-byte key ID, 32-byte raw Ed25519 public key) to match
+    # runtime ax6-guard-trust pairwise 32-byte pubkey uniqueness enforcement.
+    return raw[2:10], raw[10:42]
 
 
 def validate_approved_v2(blob: bytes) -> str:
@@ -74,19 +76,39 @@ def write_0644(dest: Path, data: bytes) -> None:
             tmp.unlink()
 
 
-def cmd_stage(args: argparse.Namespace) -> dict:
-    overlay = Path(args.overlay_dir).resolve()
-    if overlay.is_symlink():
+def _check_distinct_keys(fps: dict, pubs: dict) -> None:
+    roles = ("authority", "witness", "update")
+    if fps["authority"] == fps["witness"]:
+        raise ValueError("independent dual-sign keys required: authority and witness key IDs match")
+    for i in range(len(roles)):
+        for j in range(i + 1, len(roles)):
+            a, b = roles[i], roles[j]
+            if pubs[a] == pubs[b]:
+                raise ValueError(f"independent Ed25519 public keys required: {a} and {b} pubkeys match")
+
+
+def _safe_overlay(raw_dir: str) -> Path:
+    raw = Path(raw_dir)
+    if raw.is_symlink():
         raise ValueError("overlay-dir must not be symlink")
+    overlay = raw.resolve()
+    etc_dir = overlay / "etc"
+    if etc_dir.is_symlink():
+        raise ValueError("overlay etc/ must not be symlink")
+    return overlay
+
+
+def cmd_stage(args: argparse.Namespace) -> dict:
+    overlay = _safe_overlay(args.overlay_dir)
     blobs = {}
     fps = {}
+    pubs = {}
     for role in ("authority", "witness", "update"):
         src = Path(getattr(args, role))
         blob = read_regular(src, 512)
-        fps[role] = parse_usign_ed25519_pubkey(blob, role)
+        fps[role], pubs[role] = parse_usign_ed25519_pubkey(blob, role)
         blobs[role] = blob
-    if fps["authority"] == fps["witness"]:
-        raise ValueError("independent dual-sign keys required: authority and witness key IDs match")
+    _check_distinct_keys(fps, pubs)
     approved_hex = None
     if args.approved_v2:
         approved_blob = read_regular(Path(args.approved_v2), 128)
@@ -105,17 +127,17 @@ def cmd_stage(args: argparse.Namespace) -> dict:
 
 
 def cmd_verify(args: argparse.Namespace) -> dict:
-    overlay = Path(args.overlay_dir).resolve()
+    overlay = _safe_overlay(args.overlay_dir)
     fps = {}
+    pubs = {}
     for role, rel in PUB_TARGETS.items():
         p = overlay / rel
         blob = read_regular(p, 512)
         st = p.lstat()
         if stat.S_IMODE(st.st_mode) != 0o644:
             raise ValueError(f"{rel}: expected mode 0644, got {oct(stat.S_IMODE(st.st_mode))}")
-        fps[role] = parse_usign_ed25519_pubkey(blob, role)
-    if fps["authority"] == fps["witness"]:
-        raise ValueError("authority and witness key IDs must be distinct")
+        fps[role], pubs[role] = parse_usign_ed25519_pubkey(blob, role)
+    _check_distinct_keys(fps, pubs)
     approved_path = overlay / APPROVED_V2_TARGET
     approved_hex = None
     if approved_path.exists() or approved_path.is_symlink():

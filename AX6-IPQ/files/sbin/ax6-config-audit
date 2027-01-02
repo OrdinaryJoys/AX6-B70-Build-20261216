@@ -689,7 +689,7 @@ if uci -q show openvpn >/dev/null 2>&1; then
         fi
         if pidof openvpn >/dev/null 2>&1 ||
            ip link show dev tun0 >/dev/null 2>&1 ||
-           ss -lntu 2>/dev/null | grep -Eq '[:.]1194[[:space:]]'; then
+           netstat -lntu 2>/dev/null | grep -Eq '[:.]1194[[:space:]]'; then
             fail "OpenVPN: all servers are disabled but a process, tun0, or port 1194 listener is active"
             ovpn_runtime_bad=1
         fi

@@ -54,6 +54,17 @@ cmd_set() {
     } > "$_cs_tmp"
     chmod 0644 "$_cs_tmp"
     mv "$_cs_tmp" "$CONF"
+    # Reconcile live kernel tables only when operating on real system config path.
+    if [ "$CONF" = "/etc/ax6-profile.conf" ]; then
+        if [ "$_cs_target" = "P" ]; then
+            if command -v nft >/dev/null 2>&1; then
+                printf 'destroy table inet ax6_uid_guard\ndestroy table inet ax6_service_lease\n' | nft -f - >/dev/null 2>&1 || true
+            fi
+        else
+            [ -x /usr/sbin/ax6-profile-p-net ] && /usr/sbin/ax6-profile-p-net clear >/dev/null 2>&1 || true
+            [ -x /usr/sbin/ax6-guard-event ] && /usr/sbin/ax6-guard-event boot >/dev/null 2>&1 || true
+        fi
+    fi
     printf 'profile=%s\n' "$_cs_target"
 }
 

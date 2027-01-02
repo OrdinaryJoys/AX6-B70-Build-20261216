@@ -119,7 +119,7 @@ if grep -q '^CONFIG_PACKAGE_zerotier=y' .config 2>/dev/null; then
     printf '%s  %s\n' "$4" "$target" | sha256sum -c -
     [ -x "$target" ] || exit 2
   }
-  install_zt_service etc/init.d/zerotier package-patches/zerotier/ax6-zerotier.init 689a554cfab9d634e1bf968deae76828d9d94b84abe0ba979317656ad4e57d4a 933dfc7dc61744a7fb71d10506324a269d24916f90cbb6f90e7ac54cd9204e28
+  install_zt_service etc/init.d/zerotier package-patches/zerotier/ax6-zerotier.init 689a554cfab9d634e1bf968deae76828d9d94b84abe0ba979317656ad4e57d4a a2777bb030138d3821f3e8a6fd31a691816f0aa69fdad5068bdf857b2c4ae8c7
   install_zt_service usr/bin/zerotier-fw4 files/usr/bin/zerotier-fw4 43ff33155bd2dec0635ca7ac2fb71c16de1896c84d4c29e330e475a8b7308126 cdcf00fa78015462dcc222ddf7f94a959976e6c9153eb18fab20ad6fa3f9c809
   cp "$zt_file" "$ZEROTIER_PACKAGE/patches/$zt_patch"
   echo "[diy.sh] Locked ZeroTier TAP address rollover and cache refresh"

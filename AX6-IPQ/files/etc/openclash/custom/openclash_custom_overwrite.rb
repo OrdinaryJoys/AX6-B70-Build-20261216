@@ -7,14 +7,21 @@ raise unless v["dns"].is_a?(Hash)
 groups = v.fetch("proxy-groups", [])
 raise unless groups.is_a?(Array) && groups.all? { |g| g.is_a?(Hash) }
 
-# V25 + R16-E: DoT fix + fb fix + strip any residual #skip-cert-verify=true so
-# sanitized subscriptions satisfy ax6-stage.rb strict TLS URL enforcement.
+# V25 + R16-E + Hotfix: DoT fix + fb fix + strip ALL skip-cert-verify URL params
+# (#skip-cert-verify=true/1/t/yes/on & &skip-cert-verify=...) across DNS arrays
+# and nameserver-policy so sanitized subscriptions pass ax6-stage.rb strict TLS check.
 doh = {"tls://223.5.5.5#skip-cert-verify=true"=>"https://223.5.5.5/dns-query","tls://dot.pub#skip-cert-verify=true"=>"https://dns.alidns.com/dns-query","tls://dns.alidns.com#skip-cert-verify=true"=>"https://dns.alidns.com/dns-query","tls://dns.adguard.com:853"=>"https://dns.adguard.com/dns-query","tls://8.8.4.4:853"=>"https://dns.google/dns-query","tls://8.8.8.8:853"=>"https://dns.google/dns-query","tls://1.1.1.1:853"=>"https://cloudflare-dns.com/dns-query","tls://1.0.0.1:853"=>"https://cloudflare-dns.com/dns-query"}
+strip_scv = lambda do |raw|
+  mapped = doh[raw.to_s.strip] || raw.to_s
+  mapped.gsub(/([?#&])skip-cert-verify=(?:true|1|t|yes|y|on|%74rue)(?:&|$)/i) { $1 == "&" ? "&" : ($&.end_with?("&") ? $1 : "") }.sub(/[?#&]\z/, "")
+end
 ["nameserver","proxy-server-nameserver","fallback","default-nameserver"].each do |s|
   next unless v["dns"][s].is_a?(Array)
-  v["dns"][s].map! do |e|
-    mapped = doh[e.to_s.strip] || e.to_s
-    mapped.gsub(/#skip-cert-verify=true/i, "")
+  v["dns"][s].map! { |e| strip_scv.call(e) }
+end
+if v["dns"]["nameserver-policy"].is_a?(Hash)
+  v["dns"]["nameserver-policy"].transform_values! do |val|
+    val.is_a?(Array) ? val.map { |e| strip_scv.call(e) } : strip_scv.call(val)
   end
 end
 

@@ -3,6 +3,10 @@
 # RT-GE-01: Guard against unauthenticated BusyBox ntpd rollback on NTP events.
 case "${ACTION:-}" in
     step|stratum|unsync)
-        [ -x /usr/sbin/ax6-clock-guard ] && /usr/sbin/ax6-clock-guard ntp >/dev/null 2>&1 || true
+        if [ -x /usr/sbin/ax6-clock-guard ]; then
+            if ! /usr/sbin/ax6-clock-guard ntp >/dev/null 2>&1; then
+                logger -t ax6-clock-guard -p user.err "ntp hotplug floor enforcement failed" 2>/dev/null || true
+            fi
+        fi
         ;;
 esac

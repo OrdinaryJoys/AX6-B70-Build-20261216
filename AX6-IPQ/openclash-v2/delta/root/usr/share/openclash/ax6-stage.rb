@@ -1,16 +1,24 @@
 #!/usr/bin/ruby
 # SPDX-License-Identifier: GPL-2.0-only
 # Never evaluate template input here. Only the final rendered YAML is accepted.
-# R15 hardened (RT-RB-01..04): recursive TLS verification check on ALL actions,
-# mandatory normalization before writing check.yaml/config.yaml, SSRF guard on
-# http providers, atomic filter writes, and runtime symlink re-verification.
+# R15 + R16-Wave2A-Hotfix hardened: zero external stdlib gems (no uri/ipaddr;
+# pure-Ruby RFC3986 URL + IPv4/IPv6 CIDR SSRF guard), restricted Psych AST
+# loader before YAML.safe_load, recursive TLS/canonical-key validation, atomic
+# randomized writes, and recursive runtime symlink verification.
 require 'yaml'
-require 'uri'
-require 'ipaddr'
 
 BASE = '/tmp/ax6-openclash'
 UID = 51951
 File.umask(0o077)
+
+ALLOWED_KEY_TAGS = [
+  nil,
+  'tag:yaml.org,2002:str', '!!str',
+  'tag:yaml.org,2002:int', '!!int',
+  'tag:yaml.org,2002:float', '!!float',
+  'tag:yaml.org,2002:bool', '!!bool',
+  'tag:yaml.org,2002:null', '!!null'
+].freeze
 
 def refuse(reason = 'unsafe or unsupported OpenClash launch profile')
   raise reason
@@ -29,7 +37,12 @@ end
 def strict(text)
   stream = YAML.parse_stream(text)
   refuse('multi-doc yaml') unless stream.children.size == 1
-  to_ruby = Psych::Visitors::ToRuby.create
+  # P1-2: restrict Psych class loading before YAML.safe_load so tagged scalar
+  # keys (!str:Class, !ruby/object:BigDecimal, !ruby/regexp, !ruby/symbol)
+  # can never instantiate arbitrary classes or intern unbounded symbols.
+  restricted = Psych::ClassLoader::Restricted.new([], [])
+  scanner = Psych::ScalarScanner.new(restricted)
+  to_ruby = Psych::Visitors::ToRuby.new(scanner, restricted)
   pending = [[stream.children.first.root, 0]]
   count = 0
   until pending.empty?
@@ -42,10 +55,13 @@ def strict(text)
       folded_keys = {}
       node.children.each_slice(2) do |k, _|
         refuse('duplicate or merge key') unless k.scalar? && !raw_keys.key?(k.value) && k.value != '<<'
+        refuse('unsafe yaml key tag') unless ALLOWED_KEY_TAGS.include?(k.tag)
+        refuse('symbol yaml key forbidden') if !k.quoted && k.value.start_with?(':')
         raw_keys[k.value] = true
         # RT-RB-01: reject YAML typed duplicates (true/True, 0x10/16, ~/null, 1.0/1.00)
         # and case-folded string duplicates (Skip-Cert-Verify vs skip-cert-verify).
         resolved = to_ruby.accept(k)
+        refuse('symbol yaml key forbidden') if resolved.is_a?(Symbol)
         typed_sig = [resolved.class, resolved]
         refuse('typed duplicate yaml key') if typed_keys.key?(typed_sig)
         typed_keys[typed_sig] = true
@@ -63,19 +79,25 @@ def strict(text)
   doc
 end
 
-# RT-RB-03/05: recursively forbid skip-cert-verify / tls.insecure everywhere
+def percent_decode_ascii(str)
+  str.gsub(/%([0-9a-fA-F]{2})/) { Regexp.last_match(1).to_i(16).chr }
+end
+
+# RT-RB-03/05 + P1-3: recursively forbid skip-cert-verify / tls.insecure everywhere
 # (including proxy-providers.<name>.override.skip-cert-verify, nested maps,
-# and DNS server URL fragments such as #skip-cert-verify=true).
+# and DNS server URL query/fragment params such as #skip-cert-verify=true/1/t/%74rue).
+TLS_URL_BYPASS_RE = /(?:^|[?#&])skip-cert-verify\s*=\s*(?:1|t|true|y|yes|on)(?:$|[&#])/i
+
 def check_tls_safe(node)
   stack = [node]
   while (cur = stack.pop)
     if cur.is_a?(Hash)
       cur.each do |k, v|
         kl = k.to_s.downcase.strip
-        refuse('skip-cert-verify forbidden') if kl == 'skip-cert-verify' && v && v != false && v.to_s.downcase != 'false'
+        refuse('skip-cert-verify forbidden') if kl == 'skip-cert-verify' && v && v != false && !%w[false 0 f no off].include?(v.to_s.downcase.strip)
         if kl == 'tls' && v.is_a?(Hash)
           v.each do |tk, tv|
-            if tk.to_s.downcase.strip == 'insecure' && tv && tv != false && tv.to_s.downcase != 'false'
+            if tk.to_s.downcase.strip == 'insecure' && tv && tv != false && !%w[false 0 f no off].include?(tv.to_s.downcase.strip)
               refuse('tls.insecure forbidden')
             end
           end
@@ -86,31 +108,132 @@ def check_tls_safe(node)
     elsif cur.is_a?(Array)
       cur.each { |el| stack << el if el.is_a?(Hash) || el.is_a?(Array) || el.is_a?(String) }
     elsif cur.is_a?(String)
-      refuse('url skip-cert-verify forbidden') if cur.downcase.include?('skip-cert-verify=true')
+      decoded = percent_decode_ascii(cur)
+      refuse('url skip-cert-verify forbidden') if cur.downcase.include?('skip-cert-verify=true') ||
+        TLS_URL_BYPASS_RE.match?(cur) || TLS_URL_BYPASS_RE.match?(decoded)
     end
   end
 end
 
-# RT-RB-02: reject SSRF provider URLs targeting loopback, link-local, RFC1918, ULA, or non-https.
-PRIVATE_RANGES = %w[
-  0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16
-  172.16.0.0/12 192.168.0.0/16 224.0.0.0/4 ::/128 ::1/128 fc00::/7 fe80::/10
-].map { |cidr| IPAddr.new(cidr) }
+# P0-2 + P1-3: Pure-Ruby (zero external gem) IPv4/IPv6/CIDR + HTTPS SSRF guard.
+def ipv4_private_int?(n)
+  return true if (n & 0xff000000) == 0x00000000 # 0.0.0.0/8
+  return true if (n & 0xff000000) == 0x0a000000 # 10.0.0.0/8
+  return true if (n & 0xffc00000) == 0x64400000 # 100.64.0.0/10
+  return true if (n & 0xff000000) == 0x7f000000 # 127.0.0.0/8
+  return true if (n & 0xffff0000) == 0xa9fe0000 # 169.254.0.0/16
+  return true if (n & 0xfff00000) == 0xac100000 # 172.16.0.0/12
+  return true if (n & 0xffffff00) == 0xc0000000 # 192.0.0.0/24
+  return true if (n & 0xffffff00) == 0xc0000200 # 192.0.2.0/24
+  return true if (n & 0xffff0000) == 0xc0a80000 # 192.168.0.0/16
+  return true if (n & 0xfffe0000) == 0xc6120000 # 198.18.0.0/15
+  return true if (n & 0xffffff00) == 0xc6336400 # 198.51.100.0/24
+  return true if (n & 0xffffff00) == 0xcb007100 # 203.0.113.0/24
+  return true if (n & 0xf0000000) == 0xe0000000 # 224.0.0.0/4 multicast
+  return true if (n & 0xf0000000) == 0xf0000000 # 240.0.0.0/4 reserved/broadcast
+
+  false
+end
+
+def parse_ipv4_dotted(str)
+  parts = str.split('.', -1)
+  return nil unless parts.length == 4
+  val = 0
+  parts.each do |p|
+    return nil unless p.match?(/\A(?:0|[1-9][0-9]{0,2})\z/)
+    oct = p.to_i
+    return nil if oct > 255
+    val = (val << 8) | oct
+  end
+  val
+end
+
+def parse_ipv6_int(str)
+  return nil if str.empty? || str.include?('%') # reject zone IDs
+  work = str.downcase
+  # Support embedded IPv4 tail (e.g. ::ffff:127.0.0.1)
+  if work.include?('.')
+    idx = work.rindex(':')
+    return nil unless idx
+    v4 = parse_ipv4_dotted(work[(idx + 1)..-1])
+    return nil unless v4
+    work = work[0..idx] + format('%x:%x', (v4 >> 16) & 0xffff, v4 & 0xffff)
+  end
+  halves = work.split('::', -1)
+  return nil if halves.length > 2
+  left = halves[0].empty? ? [] : halves[0].split(':', -1)
+  right = halves.length == 2 ? (halves[1].empty? ? [] : halves[1].split(':', -1)) : []
+  if halves.length == 1
+    return nil unless left.length == 8
+    groups = left
+  else
+    missing = 8 - left.length - right.length
+    return nil if missing < 1
+    groups = left + Array.new(missing, '0') + right
+  end
+  val = 0
+  groups.each do |g|
+    return nil unless g.match?(/\A[0-9a-f]{1,4}\z/)
+    val = (val << 16) | g.to_i(16)
+  end
+  val
+end
+
+def ipv6_private_int?(n)
+  return true if n == 0 || n == 1                               # ::/128, ::1/128
+  return true if (n >> 32) == 0x00000000000000000000ffff        # ::ffff:0:0/96 (IPv4-mapped)
+  return true if (n >> 32) == 0x0064ff9b0000000000000000        # 64:ff9b::/96 (NAT64)
+  return true if (n >> 64) == 0x0100000000000000                # 100::/64
+  return true if (n >> 96) == 0x20010db8                        # 2001:db8::/32
+  return true if (n >> 121) == 0x7e                             # fc00::/7 (ULA)
+  return true if (n >> 118) == 0x3fa                            # fe80::/10 (link-local)
+  return true if (n >> 120) == 0xff                             # ff00::/8 (multicast)
+
+  false
+end
 
 def check_provider_url(url)
   refuse('invalid provider url') unless url.is_a?(String) && !url.empty? && url.bytesize <= 2048
-  uri = URI.parse(url)
-  refuse('provider url must be https') unless uri.scheme == 'https' && uri.host && !uri.host.empty?
-  host = uri.host.downcase.sub(/\A\[(.*)\]\z/, '\1')
-  refuse('provider host loopback') if host == 'localhost' || host.end_with?('.localhost', '.local')
-  begin
-    ip = IPAddr.new(host)
-    refuse('provider ip private') if PRIVATE_RANGES.any? { |r| r.include?(ip) }
-  rescue IPAddr::InvalidAddressError
-    # Hostname (non-literal IP) permitted over https
+  refuse('invalid provider url') if url.match?(/[\s\x00-\x1f\x7f]/)
+  m = url.match(%r{\Ahttps://([^/?#]+)(?:[/?#].*)?\z}i)
+  refuse('provider url must be https') unless m
+  authority = m[1]
+  refuse('provider url userinfo forbidden') if authority.include?('@')
+
+  if authority.start_with?('[')
+    bm = authority.match(/\A\[([^\]]+)\](?::([0-9]{1,5}))?\z/)
+    refuse('malformed ipv6 provider url') unless bm
+    host = bm[1]
+    port = bm[2]
+    refuse('invalid provider port') if port && !(1..65535).cover?(port.to_i)
+    v6 = parse_ipv6_int(host)
+    refuse('malformed ipv6 provider host') unless v6
+    refuse('provider ip private') if ipv6_private_int?(v6)
+    return
   end
-rescue URI::InvalidURIError
-  refuse('malformed provider url')
+
+  if authority.include?(':')
+    host, port = authority.split(':', 2)
+    refuse('invalid provider port') unless port && port.match?(/\A[1-9][0-9]{0,4}\z/) && (1..65535).cover?(port.to_i)
+  else
+    host = authority
+  end
+  refuse('empty provider host') if !host || host.empty?
+  h = host.downcase.sub(/\.+\z/, '')
+  refuse('provider host loopback') if h.empty? || h == 'localhost' ||
+    h.end_with?('.localhost', '.local', '.internal', '.home.arpa')
+
+  # Reject non-canonical numeric/hex/octal/short IPv4 literals (e.g. 2130706433, 127.1, 0x7f.1, 0177.0.0.1)
+  labels = h.split('.', -1)
+  refuse('malformed provider host') if labels.any?(&:empty?)
+  if labels.all? { |lb| lb.match?(/\A(?:0x[0-9a-f]+|[0-9]+)\z/) }
+    v4 = parse_ipv4_dotted(h)
+    refuse('non-canonical numeric provider ip') unless v4
+    refuse('provider ip private') if ipv4_private_int?(v4)
+    return
+  end
+
+  refuse('invalid provider hostname') unless labels.all? { |lb| lb.length <= 63 && lb.match?(/\A[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\z/) }
 end
 
 def prepare
@@ -157,9 +280,10 @@ def write_config(slot, text)
 end
 
 def write_atomic_root(path, text)
-  tmp = path + '.ax6tmp'
+  # P2-4: unique per-process randomized temp file avoids concurrent rename/unlink race.
+  nonce = File.binread('/dev/urandom', 6).unpack1('H*')
+  tmp = "#{path}.ax6tmp.#{Process.pid}.#{nonce}"
   flags = File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW
-  File.unlink(tmp) if File.exist?(tmp) || File.symlink?(tmp)
   File.open(tmp, flags, 0o600) do |f|
     refuse('short atomic write') unless f.write(text) == text.bytesize
     f.flush
@@ -167,10 +291,28 @@ def write_atomic_root(path, text)
   end
   File.rename(tmp, path)
 ensure
-  File.unlink(tmp) if defined?(tmp) && (File.exist?(tmp) || File.symlink?(tmp))
+  File.unlink(tmp) if defined?(tmp) && tmp && (File.exist?(tmp) || File.symlink?(tmp))
 end
 
 GEO_FILES = %w[Country.mmdb GeoSite.dat GeoIP.dat ASN.mmdb].freeze
+
+def verify_runtime_tree(root)
+  stack = [[root, 0]]
+  while (cur, depth = stack.pop)
+    refuse('runtime dir too deep') if depth > 8
+    Dir.children(cur).each do |entry|
+      child = cur + '/' + entry
+      st = File.lstat(child)
+      if st.symlink?
+        target = File.readlink(child)
+        refuse("unsafe runtime symlink #{entry}") unless depth == 0 && GEO_FILES.include?(entry) && target == '/etc/openclash/' + entry
+      elsif st.directory?
+        refuse("unsafe runtime subdir #{entry}") unless st.uid == UID && st.gid == UID && (st.mode & 0o022) == 0
+        stack << [child, depth + 1]
+      end
+    end
+  end
+end
 
 def create_runtime(path)
   secure_dir('/etc/openclash', 0, 0, 0o755) if File.exist?('/etc/openclash')
@@ -187,16 +329,9 @@ def create_runtime(path)
       end
       File.chown(UID, UID, path)
     end
-    # RT-RB-02: re-verify directory ownership AND ensure no tampered symlinks
-    # inside UID-owned runtime/check dirs point outside /etc/openclash/<geo>.
+    # RT-RB-02 + P2-4: recursively verify no tampered symlinks exist at any depth.
     secure_dir(path, UID, UID, 0o700)
-    Dir.children(path).each do |entry|
-      child = path + '/' + entry
-      st = File.lstat(child)
-      next unless st.symlink?
-      target = File.readlink(child)
-      refuse("unsafe runtime symlink #{entry}") unless GEO_FILES.include?(entry) && target == '/etc/openclash/' + entry
-    end
+    verify_runtime_tree(path)
     return
   end
   tmp = path + '.ax6init'
@@ -238,8 +373,16 @@ def normalize(doc, mode, controller)
   strip_keys << 'profile' unless profile_mode == 'P'
   strip_keys.each { |k| doc.delete(k) }
   if profile_mode == 'P' && doc.key?('profile')
-    if doc['profile'].is_a?(Hash) && [true, false].include?(doc['profile']['store-selected'])
-      doc['profile'] = { 'store-selected' => doc['profile']['store-selected'] }
+    if doc['profile'].is_a?(Hash)
+      clean_prof = {}
+      %w[store-selected store-fake-ip].each do |pk|
+        clean_prof[pk] = doc['profile'][pk] if [true, false].include?(doc['profile'][pk])
+      end
+      if clean_prof.empty?
+        doc.delete('profile')
+      else
+        doc['profile'] = clean_prof
+      end
     else
       doc.delete('profile')
     end
@@ -292,7 +435,11 @@ def normalize(doc, mode, controller)
     refuse("invalid #{group}") unless doc[group].is_a?(Hash)
     dir = group == 'rule-providers' ? 'rule_provider' : 'proxy_provider'
     doc[group].each_value do |v|
-      refuse("invalid #{group} entry") unless v.is_a?(Hash) && !v.key?('age-secret-key')
+      refuse("invalid #{group} entry") unless v.is_a?(Hash)
+      # P1-3: reject non-canonical uppercase/whitespace provider keys (prevents
+      # Mihomo strings.EqualFold matching Type:/Url:/Path: to bypass SSRF/path checks).
+      v.each_key { |pk| refuse("non-canonical #{group} key") unless pk.is_a?(String) && pk == pk.downcase && pk.strip == pk }
+      refuse("invalid #{group} entry") if v.key?('age-secret-key')
       check_provider_url(v['url']) if v['type'] == 'http' || v.key?('url')
       next if v['path'].nil?
       m = v['path'].to_s.match(%r{\A(?:\./|/etc/openclash/)?#{dir}/([^/]+)\z})

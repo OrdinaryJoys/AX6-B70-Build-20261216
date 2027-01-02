@@ -90,7 +90,7 @@ jobs:
           sudo env DEBIAN_FRONTEND=noninteractive timeout --kill-after=15s 240s apt-get \
             -o Acquire::Retries=2 -o Acquire::http::Timeout=20 \
             -o Acquire::https::Timeout=20 install -y \
-            busybox device-tree-compiler shellcheck yamllint libjson-c-dev pkg-config iproute2 kmod nftables cmake python3-venv python3-yaml zstd
+            busybox device-tree-compiler shellcheck yamllint libjson-c-dev pkg-config iproute2 kmod nftables cmake python3-venv python3-yaml zstd lua5.1
 
       - name: Verify offline CI boundary
         run: /usr/bin/python3 -IB tools/ci_boundary/check.py
@@ -246,6 +246,10 @@ jobs:
           python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-r15-remediation.py
           python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-r16-wave1-slimming.py
           python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-r16-wave2a-profile-residuals.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-lua-syntax.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-ruby-target-stdlib.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-busybox-compat.py
+          python3 -B tools/ci_boundary/run_unittest_strict.py --receipt "$RUNNER_TEMP/lint-unittest-receipts.jsonl" tests/test-ax6-r16-wave2a-hotfix.py
           python3 -B tools/bn06/test_bn06.py
           bash AX6-IPQ/tests/test-ax6-perf-fixture.sh
           bash AX6-IPQ/tests/test-ax6-perf-tool-hardening.sh
