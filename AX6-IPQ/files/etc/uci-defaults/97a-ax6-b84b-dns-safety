@@ -14,7 +14,7 @@ fi
 
 # Only intervene when Profile Z is active (or when OpenClash is disabled) AND
 # dnsmasq is stranded pointing solely at OpenClash's local port 127.0.0.1#7874.
-oc_en="$(uci -q get openclash.config.enable 2>/dev/null || echo 0)"
+oc_en="$(uci -q get openclash.@openclash[0].enable 2>/dev/null || echo 0)"
 if [ "$cur_profile" = "P" ] && [ "$oc_en" = "1" ]; then
 	exit 0
 fi

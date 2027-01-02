@@ -403,7 +403,7 @@ puts "HOTFIX_RUBY_OK"
             fake_uci.write_text(
                 f'#!/bin/sh\necho "$*" >> "{log}"\n'
                 'case "$*" in\n'
-                '  *"get openclash.config.enable") echo 1 ;;\n'
+                '  *"get openclash.@openclash[0].enable") echo 1 ;;\n'
                 '  *"get dhcp.@dnsmasq[0].server") echo "127.0.0.1#7874" ;;\n'
                 '  *"get dhcp.@dnsmasq[0].noresolv") echo 1 ;;\n'
                 'esac\n'
