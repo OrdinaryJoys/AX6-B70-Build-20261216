@@ -371,15 +371,23 @@ puts "HOTFIX_RUBY_OK"
             self.assertEqual(rz.stdout.strip(), "destroy table inet ax6_openclash_p")
             conf.write_text("AX6_PROFILE=P\n")
             rp = subprocess.run(["sh", str(pnet), "render"], env=dict(os.environ, AX6_PROFILE_CONF=str(conf), AX6_UCI_BIN=str(fake_uci), AX6_ZT_BYPASS_IPS="192.168.5.190"), capture_output=True, text=True, check=True)
-            for needle in ("table inet ax6_openclash_p", "ip saddr 192.168.5.190 return", "th dport 53 redirect to :7874", "meta l4proto tcp redirect to :7892", "meta skuid 51951 return"):
+            for needle in ("table inet ax6_openclash_p", "ip saddr 192.168.5.190 return", "udp dport 53 redirect to :7874", "tcp dport 53 redirect to :7874", "meta l4proto tcp redirect to :7892", "meta skuid 51951 return"):
                 self.assertIn(needle, rp.stdout)
-            # If real Linux nft is present, syntax-check the rendered ruleset!
+            # If real Linux nft is present, syntax-check the rendered ruleset with CAP_NET_ADMIN!
             nft = shutil.which("nft")
             if nft and sys.platform.startswith("linux"):
                 # Strip 'destroy table' line for standalone nft -c check
                 chk = "\n".join(l for l in rp.stdout.splitlines() if not l.startswith("destroy table ")) + "\n"
-                rn = subprocess.run([nft, "-c", "-f", "-"], input=chk, capture_output=True, text=True)
-                self.assertEqual(rn.returncode, 0, rn.stderr)
+                if os.geteuid() == 0:
+                    cmd = [nft, "-c", "-f", "-"]
+                elif shutil.which("sudo") and subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+                    cmd = ["sudo", "-n", nft, "-c", "-f", "-"]
+                elif shutil.which("unshare"):
+                    cmd = ["unshare", "-Urn", nft, "-c", "-f", "-"]
+                else:
+                    cmd = [nft, "-c", "-f", "-"]
+                rn = subprocess.run(cmd, input=chk, capture_output=True, text=True)
+                self.assertEqual(rn.returncode, 0, f"cmd={cmd} rc={rn.returncode}\nstdout:\n{rn.stdout}\nstderr:\n{rn.stderr}\nruleset:\n{chk}")
 
     def test_p0_1_b84b_keep_config_dns_safety_and_p1_9_sysupgrade_and_provision_anchors(self):
         # 1. B84b DNS blackout rescue script
